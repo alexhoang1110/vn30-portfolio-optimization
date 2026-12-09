@@ -1,6 +1,6 @@
 # VN30 Portfolio Optimization & Backtesting
 
-Quantitative portfolio allocation strategies (Equal-weight, Market-cap-weight, Markowitz, Black-Litterman) benchmarked via walk-forward backtesting on Vietnam's VN30 index - built with a survivorship-bias-free, point-in-time universe.
+Point-in-time VN30 portfolio research comparing equal-weight, market-cap-weight, Markowitz, and Black-Litterman momentum strategies through quarterly walk-forward backtesting with transaction costs.
 
 ## Motivation
 
@@ -134,8 +134,12 @@ Black-Litterman, by anchoring expected returns to the market-implied equilibrium
 | Walk-forward backtest engine with transaction costs | `04_backtest_engine.ipynb` | ✅ Done |
 | Evaluation (Sharpe, Sortino, Max Drawdown, CAGR, turnover) & robustness checks | `05_evaluation_robustness.ipynb` | ⏳ Next |
 
-## Requirements
- 
+## Skills & Libraries
+
+**Skills demonstrated:** Point-in-time universe construction, survivorship-bias control, portfolio allocation and optimization, Black-Litterman modeling with momentum views, quarterly walk-forward backtesting, transaction-cost modeling, and portfolio risk and performance analysis.
+
+**Python libraries used:**
+
 ```
 pandas
 numpy
@@ -147,7 +151,7 @@ vectorbt
 scipy
 jupyter
 ```
- 
-## Author
+
+ ## Author
  
 Built as part of a personal portfolio project ahead of Data Analyst / Data Scientist and Quant Research internship applications.

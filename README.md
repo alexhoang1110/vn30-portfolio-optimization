@@ -15,11 +15,15 @@ vn30-portfolio-optimization/
 ├── data/
 │   ├── raw/                              # untouched source data
 │   │   ├── vn30_membership_changes.csv   # manually/AI-collected ADD/REMOVE events per review period
-│   │   └── vn30_all_prices_raw.csv       # raw price panel from vnstock
+│   │   ├── vn30_current_members.csv      # dated current-members anchor for PIT reconstruction
+│   │   ├── vn30_download_manifest.json   # provider sources, date range, and snapshot counts
+│   │   ├── vn30_all_prices_raw.csv       # raw price panel from vnstock
+│   │   ├── vn30_index_raw.csv            # raw VN30 index history
+│   │   └── vn30_outstanding_shares.csv   # dated share-count snapshot (created on data download)
 │   └── processed/                        # cleaned, analysis-ready outputs
 │       ├── vn30_prices_processed.csv
 │       ├── vn30_log_returns_processed.csv
-│       ├── vn30_index_prices_processed.csv   # VN30-Index, used as the market proxy in Black-Litterman
+│       ├── vn30_index_processed.csv      # VN30-Index, used as the market proxy in Black-Litterman
 │       ├── vn30_membership_point_in_time.json
 │       ├── week3_allocation_weights.csv
 │       ├── week4_backtest_results.csv
@@ -32,19 +36,56 @@ vn30-portfolio-optimization/
 │   ├── 02_baseline_models.ipynb          # ✅ done
 │   ├── 03_advanced_allocation.ipynb      # ✅ done
 │   ├── 04_backtest_engine.ipynb          # ✅ done
-│   └── 05_evaluation_robustness.ipynb    # ⏳ next
-├── src/                                  # reusable code, extracted from notebooks
-│   ├── data_loader.py                    # loads all Week 1 processed outputs
+│   └── 05_evaluation_robustness.ipynb    # research reference; scripts are the supported pipeline
+├── src/                                  # reusable pipeline logic
+│   ├── data_loader.py                    # local inputs and explicit vnstock 6 downloads
+│   ├── data_pipeline.py                  # deterministic offline cleaning and PIT membership
 │   ├── allocation_baseline.py            # equal/market-cap weights, PIT symbol lookups
-│   └── backtest_engine.py                # walk-forward estimation, weights, transaction cost, backtest loop
+│   ├── backtest_engine.py                # walk-forward optimization and transaction costs
+│   ├── metrics.py                        # shared portfolio and robustness metrics
+│   └── config.py                         # shared research defaults
+├── scripts/                              # command-line entry points
+├── tests/                                # offline sanity checks
 ├── outputs/                              # charts, result tables
 └── README.md
 ```
+
+## Reproducible Python pipeline
+
+Use Python 3.10 or newer. The notebooks remain as research references; the command-line scripts are the supported way to build and evaluate the project.
+
+```powershell
+python -m venv .venv
+& .\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m scripts.build_data
+python -m scripts.run_backtest
+python -m scripts.evaluate
+```
+
+`build_data` processes the committed raw CSV files offline. The backtest also requires `data/raw/vn30_outstanding_shares.csv`, which is a dated snapshot and is not fetched during a backtest. To refresh raw data and create that snapshot, configure vnstock 6 source credentials with `vnstock keys set ssi` and `vnstock keys set fhsc`, then run `python -m scripts.build_data --download`. Without `--refresh-membership`, the download ends at the saved membership anchor. Vnstock source keys are separate from a Vnstock account key and should stay in the OS keyring or environment; never put them in notebooks or Git.
+
+If refreshing current VN30 membership, update `vn30_membership_changes.csv` from reviewed announcements first, then pass `--refresh-membership --membership-reviewed-through YYYY-MM-DD`. The processing step refuses to use a current-members anchor newer than the date through which events were reviewed, or one older than the downloaded price data.
+
+The old hard-coded vnstock credential was removed from the current source and notebooks. Revoke it at its provider because it remains in the repository's public Git history. The old vnstock 4 API has been retired; fresh downloads use vnstock 6's `Market` and `Reference` APIs with provider-specific SSI/FHSC keys.
+
+Plots are opt-in: pass `--plot` to `analyze_allocations` or `evaluate`. Outputs are written under `data/processed/`; charts go under `outputs/`.
+
+## Batch deployment
+
+`.github/workflows/vn30-batch.yml` is a manual, offline GitHub Actions run. Refresh inputs locally, review them, and commit the versioned files in `data/raw/`; the workflow then checks the snapshot and provenance manifest, processes the frozen inputs, runs the backtest/evaluator, and saves a 14-day artifact. It needs no provider secrets in GitHub.
+
+For the first end-to-end run, preserve the existing 2026-07-01 membership anchor: configure Vnstock source keys locally, then run `python -m scripts.build_data --download` without `--refresh-membership`. This downloads prices through the saved anchor and creates a dated shares snapshot. Run `python -m scripts.run_backtest` and `python -m scripts.evaluate` locally, review the results, then commit the changed raw inputs including `vn30_outstanding_shares.csv` and `vn30_download_manifest.json`. Push the workflow and inputs, then start **VN30 offline batch pipeline** from GitHub Actions.
+
+FHSC restricts API calls to allowlisted IP addresses, with up to five configured addresses; keys are valid for 30 days. Standard GitHub-hosted runners use dynamic, shared IP ranges, so download data from your allowlisted computer or a fixed-IP runner. The hosted GitHub workflow intentionally performs no API calls. For a newer membership snapshot, first review `vn30_membership_changes.csv` through the refresh date, then download with `--refresh-membership --membership-reviewed-through YYYY-MM-DD`.
+
+If you want Graphify to index this code, enable `alexhoang1110/vn30-portfolio-optimization` under Repositories in Graphify. It indexes GitHub commits, so push the changes you want it to see.
 ## Data
 
 | | |
 |---|---|
-| **Source** | [`vnstock`](https://github.com/thinh-vu/vnstock) (KBS provider for price history, VCI for listing) |
+| **Existing raw files** | Prices from vnstock KBS; VN30 index from VCI |
+| **Refresh adapter** | vnstock 6: SSI for prices/current members, FHSC for outstanding shares |
 | **Period** | 2019-01-01 → 2026-07-01 |
 | **Price unit** | Closing price in thousand VND (`'000 VND`) |
 | **Universe** | 51 unique symbols - union of the current VN30 constituents and every symbol that has ever entered/left the index between 2019–2026 |
@@ -86,12 +127,21 @@ The Week 3 pipeline (baseline weights + Black-Litterman) is re-run **fresh at ev
  
 - **Active universe:** looked up from the point-in-time membership table for that specific date, not the current 30 constituents.
 - **Estimation window:** a rolling 2-year lookback of prices ending strictly before the rebalance date (no data on or after that date is used).
-- **Eligibility filter:** at each rebalance date, tickers without enough continuous price history (≥253 trading days) within the window are excluded from momentum-based views - re-evaluated fresh every period (e.g. VPL only becomes eligible once it has accumulated enough post-relisting history).
-- **Market cap:** computed from the price known at each rebalance date combined with static current outstanding shares (see Limitations) - a single source of truth reused for both the Market-cap-weight benchmark and the Black-Litterman prior at that date.
+- **Benchmark universe:** equal-weight and market-cap-weight use all active members with an available pre-rebalance price; the market-cap benchmark also requires a shares snapshot value.
+- **Optimizer sample:** Markowitz and Black-Litterman use active stocks with at least 126 observations in the estimation window and a complete common price panel.
+- **Momentum eligibility:** only momentum-based views use the separate 253-observation threshold, checked again at every rebalance date.
+- **Market cap:** computed from the price known before each rebalance date and a frozen outstanding-shares snapshot. The same snapshot is used throughout the historical run, so it improves reproducibility but is not point-in-time share data.
 - **Risk aversion (δ):** re-estimated from the VN30-Index using only its price history strictly before the rebalance date.
+- **Risk-free rate:** defaults to 3.5% from `src/config.py` and is passed to both optimization and evaluation.
 - **View confidence simplification:** unlike the one-off Week 3 hit-rate validation, view confidence in the backtest loop is fixed at 50% for every view at every period, rather than re-running the full hit-rate backtest at each of the 23 rebalance dates (computationally expensive). This is a documented simplification, not an oversight - see Limitations.
 - **Transaction costs:** turnover-based, using a 0.2% brokerage fee on both buys and sells, plus an additional 0.1% sell tax (VN market rule) applied only to sell transactions.
-## Results (Week 4 - preliminary, pre-robustness-check)
+- **Portfolio return sampling:** each holding-period return uses the first and last available processed closing-price rows inside the rebalance interval. A security with a missing endpoint return contributes zero for that interval. The equity curve and drawdowns are therefore sampled at quarterly endpoints and do not capture intra-quarter troughs.
+- **Rebalance gaps:** if the shared allocation step cannot form a valid optimizer universe, that interval is skipped for all four strategies and reported to the console; inspect the result dates/log before interpreting metrics.
+- **Turnover and costs:** the first portfolio allocation has no entry fee. Later transaction costs and the reported one-way turnover compare each target weight vector with the previous target vector; they do not adjust for weight drift during the holding period.
+- **Partial final interval:** the backtest adds the final processed price date as an exit point, even when it is between quarter starts. CAGR uses the elapsed calendar time for that shortened final interval. Volatility, Sharpe, Sortino, VaR/CVaR and bootstrap metrics rescale that last return to the median full-quarter horizon when it is at least 10% shorter than a normal interval. Complete-quarter metrics remain compatible with the committed baseline.
+## Legacy Results (Week 4 reference, pre-refactor)
+
+The table below records the committed notebook baseline. It predates the pipeline and its universe-rule fix, so it is a comparison reference, not a result generated by the current scripts. The new backtest results have not been regenerated because the required outstanding-shares snapshot is not yet present.
  
 Backtest period: 2021-01-01 to 2026-07-01, quarterly rebalancing, 23 periods, net of transaction costs.
  
@@ -108,7 +158,7 @@ Pure Markowitz mean-variance optimization repeatedly produced extreme concentrat
  
 Black-Litterman, by anchoring expected returns to the market-implied equilibrium prior before incorporating momentum-based views, kept concentration substantially lower for most of the backtest (Herfindahl index typically 0.05-0.10) - notably, at the same 2024-01-01 rebalance where Markowitz went to 84% FPT, FPT was *also* one of Black-Litterman's momentum-selected views, yet the model did not concentrate the portfolio around it, illustrating how the equilibrium anchor tempers extreme single-view bets even when both methods are fed the same underlying signal. Concentration did rise later in the backtest (peaking around 0.41 in early 2026), driven by momentum views repeatedly favoring a correlated pair of stocks (VIC, VHM) for four consecutive quarters - still far below Markowitz's peak, but a correlated-position risk worth flagging given the two stocks' shared group affiliation.
  
-⚠️ **Preliminary - not yet stress-tested.** Black-Litterman's outperformance coincides with a small number of large, sustained trends captured by its momentum views (FPT 2022-2025, VIC/VHM 2025-2026) and uses fixed 50% view confidence rather than per-period hit-rate validation. With only 23 rebalance periods, the statistical significance of any performance difference between strategies is low. Robustness checks - confidence sensitivity, alternative lookback windows, and the concentrated VIC/VHM position - are planned for Week 5 before drawing final conclusions.
+⚠️ **Preliminary.** Black-Litterman's outperformance coincides with a small number of large, sustained trends captured by its momentum views (FPT 2022-2025, VIC/VHM 2025-2026) and uses fixed 50% view confidence rather than per-period hit-rate validation. With only 23 rebalance periods, the statistical significance of any performance difference between strategies is low. The Week 5 notebook contains initial robustness work; `scripts.evaluate` now exports confidence-sensitivity tables for repeatable review. Alternative lookback windows and concentrated positions still need explicit stress tests before drawing final conclusions.
 
 ## Data Quality & Limitations
  
@@ -118,10 +168,10 @@ Black-Litterman, by anchoring expected returns to the market-implied equilibrium
 - **Short gaps (<1% missing) in BCM, LPB, POW, BSR, VIB, GVR, DGC, ACB, SHB:** forward-filled with a 5-trading-day limit (`ffill(limit=5)`) to reflect short trading suspensions/holidays, without masking longer, more meaningful gaps.
 - **Membership change sourcing:** effective dates and ADD/REMOVE events were collected via AI-assisted web search across financial news sources (Vietstock, VnEconomy, CafeF, DNSE, etc.) and cross-checked for logical consistency (ADD/REMOVE balance per period, no double-adds without an intervening remove). Not all periods have been verified against original HOSE decision documents - treat pre-2023 events as reasonably reliable but not certified against primary sources.
 - **Outlier returns (>30%/day):** flagged programmatically during processing; each occurrence should be manually reviewed for corporate actions (stock splits, dividends) vs. genuine data errors before being used in optimization.
-- **View confidence in the Black-Litterman step is a modeling choice, not ground truth:** the hit-rate validation only checks whether the momentum *signal* has historically had a statistical edge - it does not guarantee any individual view is correct going forward. Sensitivity of the resulting weights to the confidence levels is planned to be stress-tested in the Week 5 robustness checks (re-running with confidence ±20%).
-- **Market-cap-weight and market-implied prior returns both use current (not historical) outstanding shares** as a simplification - see Methodology above.
-- **Backtest view confidence is fixed at 50% for every period**, not re-validated via hit-rate at each rebalance date (computationally expensive to repeat 23 times) - a real simplification relative to the Week 3 one-off validation. Confidence sensitivity is planned to be stress-tested in Week 5.
-- **Backtest sample size is small (23 quarterly rebalances)** - any observed performance ranking between strategies should be treated as suggestive, not statistically conclusive, until significance is checked in Week 5.
+- **View confidence in the Black-Litterman step is a modeling choice, not ground truth:** the hit-rate validation only checks whether the momentum *signal* has historically had a statistical edge - it does not guarantee any individual view is correct going forward. `scripts.evaluate` exports confidence sensitivity; regenerate those results after the share snapshot is available.
+- **Market-cap-weight and market-implied prior returns use a frozen current outstanding-shares snapshot, not historical share counts** - reproducible, but a look-ahead limitation for historical market caps.
+- **Backtest view confidence is fixed at 50% for every period**, not re-validated via hit-rate at each rebalance date (computationally expensive to repeat 23 times) - a real simplification relative to the Week 3 one-off validation.
+- **Backtest sample size is small (23 quarterly rebalances)** - any observed performance ranking between strategies should be treated as suggestive, not statistically conclusive; the evaluator exports bootstrap Sharpe intervals.
 - **Black-Litterman's late-backtest concentration (VIC, VHM, ~2025-2026)** reflects two related, correlated stocks rather than a diversified set of momentum winners - a risk not fully captured by the Herfindahl index alone, since it doesn't account for cross-asset correlation.
 
 ## Roadmap
@@ -132,21 +182,11 @@ Black-Litterman, by anchoring expected returns to the market-implied equilibrium
 | Baseline allocation (Equal-weight, Market-cap-weight, Markowitz mean-variance) | `02_baseline_models.ipynb` | ✅ Done |
 | Advanced allocation (Black-Litterman, momentum-based views with hit-rate-validated confidence) | `03_advanced_allocation.ipynb` | ✅ Done |
 | Walk-forward backtest engine with transaction costs | `04_backtest_engine.ipynb` | ✅ Done |
-| Evaluation (Sharpe, Sortino, Max Drawdown, CAGR, turnover) & robustness checks | `05_evaluation_robustness.ipynb` | ⏳ Next |
+| Reproducible pipeline and sanity checks | `src/`, `scripts/`, `tests/` | ✅ Initial implementation; backtest snapshot still required |
 
 ## Requirements
  
-```
-pandas
-numpy
-matplotlib
-seaborn
-vnstock
-PyPortfolioOpt
-vectorbt
-scipy
-jupyter
-```
+See the pinned versions in `requirements.txt`. Python 3.10 or newer is required for vnstock 6.
  
 ## Author
  

@@ -1,0 +1,10 @@
+--extra-index-url https://vnstocks.com/api/packages
+
+numpy==2.2.1
+pandas==2.3.3
+scipy==1.15.1
+PyPortfolioOpt==1.6.0
+matplotlib==3.10.8
+seaborn==0.13.2
+vnstock==6.0.4
+vnstock-oapi==0.1.5

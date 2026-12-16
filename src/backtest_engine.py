@@ -1,223 +1,253 @@
-"""
-src/backtest_engine.py
+"""Walk-forward VN30 backtest using only saved inputs and pre-rebalance data."""
 
-Week 4 - walk-forward backtest engine.
+from __future__ import annotations
 
-At every rebalance date, this module re-derives everything (active universe,
-eligible tickers, market caps, covariance, momentum views, Black-Litterman
-posterior) using ONLY data known strictly before that date - no look-ahead.
-"""
-
+import numpy as np
 import pandas as pd
-from pypfopt import expected_returns, black_litterman
+from pypfopt import black_litterman, expected_returns
 from pypfopt.black_litterman import BlackLittermanModel
 from pypfopt.efficient_frontier import EfficientFrontier
 from pypfopt.risk_models import CovarianceShrinkage
 
 from src.allocation_baseline import (
-    get_symbols_at_period,
     compute_equal_weights,
     compute_market_caps_from_window,
+    get_symbols_at_period,
 )
+from src.config import RISK_FREE_RATE, TRADING_DAYS_PER_YEAR
 
-def get_estimation_data(rebalance_date, prices_pivot, pit_membership, window_years=2, min_required_days=253):
-    """
-    Get the active universe and its price history AS KNOWN AT rebalance_date,
-    never uses any price data on or after rebalance_date (no look-ahead).
 
-    min_required_days = 252 (momentum lookback) + 1, since this backtest uses
-    simplified fixed-confidence Black-Litterman views (no per-period hit-rate
-    validation, which would otherwise require +63 more days of forward buffer,
-    as used in Week 3's one-off validation).
+def quarterly_rebalance_schedule(start_date: str | pd.Timestamp, end_date: str | pd.Timestamp) -> pd.DatetimeIndex:
+    """Return quarter starts plus the final data date as the last exit point."""
+    start = pd.Timestamp(start_date)
+    end = pd.Timestamp(end_date)
+    if end <= start:
+        raise ValueError("Backtest end date must be after its start date")
+    quarter_starts = pd.date_range(start=start, end=end, freq="QS")
+    dates = pd.DatetimeIndex([start]).append(quarter_starts).append(pd.DatetimeIndex([end]))
+    return dates.unique().sort_values()
 
-    Parameters
-    ----------
-    rebalance_date : pd.Timestamp
-    prices_pivot : pd.DataFrame
-    pit_membership : dict
-    window_years : int - rolling estimation window length
-    min_required_days : int - minimum continuous price history required for a
-        ticker to be eligible for momentum-based views
 
-    Returns
-    -------
-    price_window : pd.DataFrame, eligible tickers only, no NaN
-    eligible : list[str]
-    """
+def _prices_before(
+    rebalance_date: pd.Timestamp,
+    prices_pivot: pd.DataFrame,
+    symbols: list[str],
+    window_years: int,
+) -> pd.DataFrame:
+    date = pd.Timestamp(rebalance_date)
+    start = date - pd.DateOffset(years=window_years)
+    mask = (prices_pivot.index >= start) & (prices_pivot.index < date)
+    return prices_pivot.loc[mask, symbols]
+
+
+def get_estimation_data(
+    rebalance_date: pd.Timestamp,
+    prices_pivot: pd.DataFrame,
+    pit_membership: dict[pd.Timestamp, list[str]],
+    window_years: int = 2,
+    min_estimation_days: int = 126,
+) -> tuple[pd.DataFrame | None, list[str]]:
+    """Return a complete optimizer panel; the rebalance date itself is excluded."""
     active_symbols = get_symbols_at_period(pit_membership, rebalance_date)
-    if active_symbols is None:
+    if not active_symbols:
         return None, []
-    
-    window_start = rebalance_date - pd.DateOffset(years=window_years)
-    price_window = prices_pivot.loc[window_start:rebalance_date, active_symbols]
-    price_window = price_window[price_window.index < rebalance_date]  # exclude the rebalance day itself
-    
+    history = _prices_before(rebalance_date, prices_pivot, active_symbols, window_years)
+    estimation_symbols = [symbol for symbol in active_symbols if history[symbol].notna().sum() >= min_estimation_days]
+    if not estimation_symbols:
+        return None, []
+    estimation_prices = history[estimation_symbols].dropna(how="any")
+    if len(estimation_prices) < min_estimation_days:
+        return None, []
+    return estimation_prices, estimation_symbols
+
+
+def compute_momentum_views(
+    price_history: pd.DataFrame,
+    symbols: list[str],
+    min_observations: int = TRADING_DAYS_PER_YEAR + 1,
+) -> dict[str, float]:
+    """Build dampened 12-month views only for symbols with a full lookback."""
     eligible = [
-        s for s in active_symbols
-        if price_window[s].dropna().shape[0] >= min_required_days
+        symbol for symbol in symbols
+        if symbol in price_history.columns and price_history[symbol].notna().sum() >= min_observations
     ]
+    if not eligible:
+        return {}
+    momentum = price_history[eligible].ffill(limit=5).pct_change(TRADING_DAYS_PER_YEAR).iloc[-1].dropna()
+    return (momentum.sort_values(ascending=False).head(5) / 10.0).to_dict()
 
-    return price_window[eligible].dropna(how='any'), eligible
 
-def compute_weights_at_date(rebalance_date, prices_pivot, pit_membership, outstanding_shares, vn30_index, min_eligible=5, fixed_confidence=0.5):
+def compute_weights_at_date(
+    rebalance_date: pd.Timestamp,
+    prices_pivot: pd.DataFrame,
+    pit_membership: dict[pd.Timestamp, list[str]],
+    outstanding_shares: pd.Series,
+    vn30_index: pd.Series,
+    min_eligible: int = 5,
+    fixed_confidence: float = 0.5,
+    risk_free_rate: float = RISK_FREE_RATE,
+    min_estimation_days: int = 126,
+    min_momentum_days: int = TRADING_DAYS_PER_YEAR + 1,
+) -> dict[str, pd.Series] | None:
+    """Build active-universe benchmarks and estimation-universe optimizers.
+
+    Equal and market-cap benchmarks use all active constituents with available
+    prices/shares. Optimizers use their own minimum estimation sample; only
+    Black-Litterman's momentum views use the separate 253-observation rule.
     """
-    Compute portfolio weights for all 4 strategies at a single rebalance date,
-    using only information known strictly before that date.
-
-    Parameters
-    ----------
-    rebalance_date : pd.Timestamp
-    prices_pivot : pd.DataFrame
-    pit_membership : dict
-    outstanding_shares : dict
-    vn30_index : pd.Series
-    min_eligible : int - minimum number of eligible tickers required
-    fixed_confidence : float, default 0.5 - confidence level for Black-Litterman views
-
-    Returns
-    -------
-    dict[str, pd.Series] or None if too few eligible tickers to optimize
-    """
-    price_window, eligible = get_estimation_data(rebalance_date, prices_pivot, pit_membership)
-    if price_window is None or len(eligible) < min_eligible:
+    date = pd.Timestamp(rebalance_date)
+    active_symbols = get_symbols_at_period(pit_membership, date)
+    if not active_symbols:
         return None
 
-    # Equal-weight
-    eq_w = compute_equal_weights(eligible)
-
-    # Market-cap-weight
-    # Single source of truth for market cap at this rebalance date: absolute
-    # VND values, reused for both the benchmark weight and the BL prior below.
-    market_caps_window = compute_market_caps_from_window(eligible, price_window, outstanding_shares)
-    if market_caps_window.empty:
+    active_history = _prices_before(date, prices_pivot, active_symbols, window_years=2)
+    if active_history.empty:
         return None
-    mc_w = market_caps_window / market_caps_window.sum()
+    latest_prices = active_history.ffill(limit=5).iloc[-1]
+    benchmark_symbols = latest_prices.dropna().index.astype(str).tolist()
+    if not benchmark_symbols:
+        return None
 
-    # Markowitz (max-Sharpe)
-    S = CovarianceShrinkage(price_window).ledoit_wolf()
-    mu = expected_returns.mean_historical_return(price_window)
-    mw_w = pd.Series(EfficientFrontier(mu, S).max_sharpe())
+    equal_weights = compute_equal_weights(benchmark_symbols)
+    market_caps = compute_market_caps_from_window(benchmark_symbols, active_history, outstanding_shares)
+    if market_caps.empty or market_caps.sum() <= 0:
+        return None
+    market_cap_weights = market_caps / market_caps.sum()
 
-    # Black-Litterman
-    # Risk aversion (delta) estimated from VN30-Index data strictly before
-    # rebalance_date - no look-ahead into future market sentiment.
-    vn30_window = vn30_index.loc[:rebalance_date].iloc[:-1]
-    delta = black_litterman.market_implied_risk_aversion(vn30_window, risk_free_rate=0.035)
-    prior = black_litterman.market_implied_prior_returns(market_caps_window, delta, S)
-
-    # Momentum-based views, recomputed fresh from price_window (this period's
-    # top-momentum tickers may differ completely from other periods).
-    momentum = price_window.pct_change(252).iloc[-1].dropna()
-    top5 = momentum.sort_values(ascending=False).head(5)
-    viewdict = (top5 / 10).to_dict()  # dampened, same as Week 3
-
-    # Simplification vs. Week 3: fixed confidence per view instead of a
-    # full hit-rate backtest at every rebalance date (too costly to repeat
-    # for every period). Documented as a limitation in the README.
-    bl = BlackLittermanModel(
-        S, pi=prior, absolute_views=viewdict,
-        omega='idzorek', view_confidences=[fixed_confidence] * len(viewdict)
+    model_prices, model_symbols = get_estimation_data(
+        date,
+        prices_pivot,
+        pit_membership,
+        window_years=2,
+        min_estimation_days=min_estimation_days,
     )
-    ef_bl = EfficientFrontier(bl.bl_returns(), bl.bl_cov())
-    # max_sharpe() already returns a dict keyed by the correct tickers -
-    # do NOT reconstruct the index manually (risk of ticker/weight mismatch).
-    bl_w = pd.Series(ef_bl.max_sharpe())
+    if model_prices is None or len(model_symbols) < min_eligible:
+        return None
 
-    return {
-        'equal': eq_w,
-        'market_cap': mc_w,
-        'markowitz': mw_w,
-        'black_litterman': bl_w,
+    model_caps = compute_market_caps_from_window(model_symbols, model_prices, outstanding_shares)
+    model_symbols = model_caps.index.tolist()
+    if len(model_symbols) < min_eligible:
+        return None
+    model_prices = model_prices[model_symbols]
+    covariance = CovarianceShrinkage(model_prices).ledoit_wolf()
+    expected = expected_returns.mean_historical_return(model_prices)
+
+    markowitz = pd.Series(
+        EfficientFrontier(expected, covariance).max_sharpe(risk_free_rate=risk_free_rate), dtype=float
+    )
+
+    index_history = vn30_index.loc[vn30_index.index < date].dropna()
+    if index_history.empty:
+        return None
+    delta = black_litterman.market_implied_risk_aversion(
+        index_history, risk_free_rate=risk_free_rate
+    )
+    prior = black_litterman.market_implied_prior_returns(model_caps, delta, covariance)
+
+    views = compute_momentum_views(active_history, model_symbols, min_observations=min_momentum_days)
+    if views:
+        model = BlackLittermanModel(
+            covariance,
+            pi=prior,
+            absolute_views=views,
+            omega="idzorek",
+            view_confidences=[fixed_confidence] * len(views),
+        )
+        bl_returns = model.bl_returns()
+        bl_covariance = model.bl_cov()
+    else:
+        bl_returns = prior
+        bl_covariance = covariance
+    black_litterman_weights = pd.Series(
+        EfficientFrontier(bl_returns, bl_covariance).max_sharpe(risk_free_rate=risk_free_rate), dtype=float
+    )
+
+    result = {
+        "equal": equal_weights,
+        "market_cap": market_cap_weights,
+        "markowitz": markowitz,
+        "black_litterman": black_litterman_weights,
     }
+    for strategy, weights in result.items():
+        if not np.isfinite(weights.to_numpy()).all() or not np.isclose(weights.sum(), 1.0, atol=1e-6):
+            raise ValueError(f"{strategy} produced invalid portfolio weights at {date.date()}")
+    return result
 
-def compute_transaction_cost(old_weights, new_weights, brokerage_fee=0.002, sell_tax=0.001):
-    """
-    Turnover-based transaction cost. Buys incur brokerage fee only; sells
-    incur BOTH brokerage fee and the 0.1% sell tax (VN market rule).
 
-    Parameters
-    ----------
-    old_weights : pd.Series or None (None on the first rebalance date -> no cost)
-    new_weights : pd.Series
-    brokerage_fee : float
-    sell_tax : float
+def compute_transaction_cost(
+    old_weights: pd.Series | None,
+    new_weights: pd.Series,
+    brokerage_fee: float = 0.002,
+    sell_tax: float = 0.001,
+) -> float:
+    """Compare target weights; first allocation is free, sells also pay tax.
 
-    Returns
-    -------
-    float - cost as a fraction of portfolio value
+    The previous weights are the prior target weights, not holdings adjusted
+    for market drift during the previous interval.
     """
     if old_weights is None:
         return 0.0
+    symbols = old_weights.index.union(new_weights.index)
+    change = new_weights.reindex(symbols, fill_value=0) - old_weights.reindex(symbols, fill_value=0)
+    buys = change.clip(lower=0).sum()
+    sells = -change.clip(upper=0).sum()
+    return float(buys * brokerage_fee + sells * (brokerage_fee + sell_tax))
 
-    all_symbols = set(old_weights.index) | set(new_weights.index)
-    old_w = old_weights.reindex(all_symbols, fill_value=0)
-    new_w = new_weights.reindex(all_symbols, fill_value=0)
 
-    delta = new_w - old_w
-    buys = delta[delta > 0].sum()
-    sells = -delta[delta < 0].sum()
+def run_backtest(
+    rebalance_dates: list[pd.Timestamp] | pd.DatetimeIndex,
+    prices_pivot: pd.DataFrame,
+    pit_membership: dict[pd.Timestamp, list[str]],
+    outstanding_shares: pd.Series,
+    vn30_index: pd.Series,
+    fixed_confidence: float = 0.5,
+    return_weights_history: bool = False,
+    risk_free_rate: float = RISK_FREE_RATE,
+) -> pd.DataFrame | tuple[pd.DataFrame, dict[str, dict[pd.Timestamp, pd.Series]]]:
+    """Run quarterly endpoint returns from one rebalance date to the next.
 
-    return buys * brokerage_fee + sells * (brokerage_fee + sell_tax)
-
-def run_backtest(rebalance_dates, prices_pivot, pit_membership, outstanding_shares, vn30_index,
-                  fixed_confidence=0.5, return_weights_history=False):
+    Intervals with insufficient shared optimizer inputs are skipped. Returns
+    use the first and last processed price rows in each interval.
     """
-    Walk-forward backtest loop across all 4 strategies.
+    dates = pd.DatetimeIndex(rebalance_dates).sort_values().unique()
+    if len(dates) < 2:
+        raise ValueError("Backtest requires at least two rebalance dates")
 
-    fixed_confidence : float, default 0.5 - forwarded to compute_weights_at_date;
-        Week 5 uses this to test Black-Litterman's sensitivity to view confidence.
-    return_weights_history : bool, default False - if True, also returns the
-        full per-period weights for each strategy (needed for Week 5 turnover
-        calculation and sensitivity analysis). Default False preserves the
-        exact return signature used in 04_backtest_engine.ipynb.
+    strategies = ["equal", "market_cap", "markowitz", "black_litterman"]
+    portfolio_values = {strategy: [1.0] for strategy in strategies}
+    weights_history: dict[str, dict[pd.Timestamp, pd.Series]] = {strategy: {} for strategy in strategies}
+    dates_log = [dates[0]]
+    previous_weights: dict[str, pd.Series | None] = {strategy: None for strategy in strategies}
 
-    Parameters
-    ----------
-    rebalance_dates : list[pd.Timestamp] or pd.DatetimeIndex, sorted ascending
-    prices_pivot, pit_membership, outstanding_shares, vn30_index : see above
-
-    Returns
-    -------
-    pd.DataFrame - cumulative portfolio value (starting at 1.0) per strategy,
-    indexed by rebalance date.
-    If return_weights_history=True, returns a tuple (DataFrame, weights_history),
-    where weights_history is dict[str, dict[pd.Timestamp, pd.Series]].
-    """
-    strategies = ['equal', 'market_cap', 'markowitz', 'black_litterman']
-    portfolio_values = {s: [1.0] for s in strategies}
-    weights_history = {s: {} for s in strategies}
-    dates_log = [rebalance_dates[0]]
-    prev_weights = {s: None for s in strategies}
-
-    for i, rdate in enumerate(rebalance_dates[:-1]):
-        next_rdate = rebalance_dates[i + 1]
-        print(f"Processing {rdate.date()}...")
-
+    for current_date, next_date in zip(dates[:-1], dates[1:]):
         weights_today = compute_weights_at_date(
-            rdate, prices_pivot, pit_membership, outstanding_shares, vn30_index,
-            fixed_confidence=fixed_confidence
+            current_date,
+            prices_pivot,
+            pit_membership,
+            outstanding_shares,
+            vn30_index,
+            fixed_confidence=fixed_confidence,
+            risk_free_rate=risk_free_rate,
         )
         if weights_today is None:
-            print(f"  Skipped {rdate.date()} - insufficient eligible tickers.")
+            print(f"Skipping {current_date.date()}: insufficient data for optimizer universe")
             continue
 
-        # Realized return of each holding from rdate to next_rdate, using
-        # prices AFTER the decision was made - correct, not look-ahead, since
-        # the decision itself only used data strictly before rdate.
-        period_prices = prices_pivot.loc[rdate:next_rdate]
-        period_returns = period_prices.iloc[-1] / period_prices.iloc[0] - 1
+        period_prices = prices_pivot.loc[(prices_pivot.index >= current_date) & (prices_pivot.index <= next_date)]
+        if period_prices.empty:
+            print(f"Skipping {current_date.date()}: no realized prices before {next_date.date()}")
+            continue
+        period_returns = period_prices.iloc[-1].div(period_prices.iloc[0]).sub(1)
 
-        for strategy, w in weights_today.items():
-            weights_history[strategy][rdate] = w
-            gross_return = (w * period_returns.reindex(w.index).fillna(0)).sum()
-            cost = compute_transaction_cost(prev_weights[strategy], w)
-            net_growth = (1 + gross_return) * (1 - cost)
-            portfolio_values[strategy].append(portfolio_values[strategy][-1] * net_growth)
-            prev_weights[strategy] = w
+        for strategy, weights in weights_today.items():
+            weights_history[strategy][current_date] = weights
+            gross_return = float((weights * period_returns.reindex(weights.index).fillna(0)).sum())
+            cost = compute_transaction_cost(previous_weights[strategy], weights)
+            portfolio_values[strategy].append(portfolio_values[strategy][-1] * (1 + gross_return) * (1 - cost))
+            previous_weights[strategy] = weights
+        dates_log.append(next_date)
 
-        dates_log.append(next_rdate)
-
-    results_df = pd.DataFrame(portfolio_values, index=dates_log)
+    results = pd.DataFrame(portfolio_values, index=dates_log)
     if return_weights_history:
-        return results_df, weights_history
-    return results_df
+        return results, weights_history
+    return results

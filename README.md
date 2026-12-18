@@ -31,12 +31,6 @@ vn30-portfolio-optimization/
 │       ├── week4_drawdowns.csv
 │       ├── week4_drawdown_summary.csv
 │       └── week4_hhi_over_time.csv
-├── notebooks/
-│   ├── 01_data_collection.ipynb          # ✅ done
-│   ├── 02_baseline_models.ipynb          # ✅ done
-│   ├── 03_advanced_allocation.ipynb      # ✅ done
-│   ├── 04_backtest_engine.ipynb          # ✅ done
-│   └── 05_evaluation_robustness.ipynb    # research reference; scripts are the supported pipeline
 ├── src/                                  # reusable pipeline logic
 │   ├── data_loader.py                    # local inputs and explicit vnstock 6 downloads
 │   ├── data_pipeline.py                  # deterministic offline cleaning and PIT membership
@@ -52,7 +46,7 @@ vn30-portfolio-optimization/
 
 ## Reproducible Python pipeline
 
-Use Python 3.10 or newer. The notebooks remain as research references; the command-line scripts are the supported way to build and evaluate the project.
+Use Python 3.10 or newer. The command-line scripts build and evaluate the project. Research notebooks are kept locally and excluded from Git.
 
 ```powershell
 python -m venv .venv
@@ -176,12 +170,12 @@ Black-Litterman, by anchoring expected returns to the market-implied equilibrium
 
 ## Roadmap
 
-| Sprint | Notebook | Status |
+| Sprint | Implementation | Status |
 |---|---|---|
-| Data collection & PIT universe construction | `01_data_collection.ipynb` | ✅ Done |
-| Baseline allocation (Equal-weight, Market-cap-weight, Markowitz mean-variance) | `02_baseline_models.ipynb` | ✅ Done |
-| Advanced allocation (Black-Litterman, momentum-based views with hit-rate-validated confidence) | `03_advanced_allocation.ipynb` | ✅ Done |
-| Walk-forward backtest engine with transaction costs | `04_backtest_engine.ipynb` | ✅ Done |
+| Data collection & PIT universe construction | `src/data_loader.py`, `src/data_pipeline.py` | ✅ Done |
+| Baseline allocation (Equal-weight, Market-cap-weight, Markowitz mean-variance) | `src/allocation_baseline.py` | ✅ Done |
+| Advanced allocation (Black-Litterman, momentum-based views) | `src/backtest_engine.py` | ✅ Done |
+| Walk-forward backtest engine with transaction costs | `src/backtest_engine.py` | ✅ Done |
 | Reproducible pipeline and sanity checks | `src/`, `scripts/`, `tests/` | ✅ Initial implementation; backtest snapshot still required |
 
 ## Requirements

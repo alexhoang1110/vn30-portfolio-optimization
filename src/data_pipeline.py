@@ -17,7 +17,9 @@ def _normalise_dates(values: pd.Series) -> pd.Series:
     dates = pd.to_datetime(values, errors="raise")
     if isinstance(dates.dtype, pd.DatetimeTZDtype):
         dates = dates.dt.tz_convert("Asia/Ho_Chi_Minh").dt.tz_localize(None)
-    return dates
+    # These inputs are daily bars; normalize provider timestamps such as 07:00
+    # to the trading calendar date so quarter endpoints cannot split one day.
+    return dates.dt.normalize()
 
 
 def build_point_in_time_membership(

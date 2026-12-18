@@ -8,7 +8,7 @@ This repository is being rebuilt from its research notebooks into a reproducible
 - Treat `data/raw/` as versioned inputs. Processing from these files must work offline.
 - Do not call live market APIs during backtests. Downloaded inputs, including outstanding shares, must be saved as snapshots with their source and as-of date.
 - Never hard-code, print, or commit API credentials. Vnstock 6 uses provider-specific credentials; configure them through the provider keyring or environment, not notebook code.
-- Keep notebooks as reference material until the scripts reproduce the intended outputs and the user asks to remove them.
+- Research notebooks are retained locally as reference material and excluded from Git.
 - Use point-in-time VN30 membership and keep all calculations before a rebalance date free of that date's and future prices.
 - Use the single risk-free-rate setting from `src/config.py` throughout backtests and evaluation.
 
@@ -19,7 +19,8 @@ The old vnstock credential was removed from the current source and notebook file
 ## Current data and tool state
 
 - The current-members anchor and reviewed membership events only reach 2026-07-01. Review later changes before refreshing prices or the current basket.
-- `data/raw/vn30_outstanding_shares.csv` is absent, so do not run the full backtest/evaluator or claim results from the refactored engine until a dated share snapshot is configured and downloaded.
+- `data/raw/vn30_outstanding_shares.csv` is present as a 51-symbol FHSC snapshot dated 2026-12-16. `data/raw/vn30_download_manifest.json` is absent; regenerate provenance before relying on the deployment workflow.
+- The frozen offline study runs through 2026-07-01. The later share snapshot introduces look-ahead in market-cap weights and the Black–Litterman prior. Document this limitation when reporting results.
 - Graphify currently indexes `alexhoang1110/stoxx50-esg-scoring-pipeline`, not this repository. The user must enable `alexhoang1110/vn30-portfolio-optimization` in Graphify's Repositories page before using its code graph here.
 - FHSC requires an allowlisted source IP. Download locally from an allowlisted machine; the GitHub-hosted workflow must only process already-versioned snapshots offline.
 

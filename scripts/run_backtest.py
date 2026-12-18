@@ -18,8 +18,8 @@ def main() -> None:
     parser.add_argument("--end-date", help="Defaults to the final processed price date")
     parser.add_argument("--confidence", type=float, default=0.5)
     parser.add_argument("--risk-free-rate", type=float, default=RISK_FREE_RATE)
-    parser.add_argument("--results", type=Path, default=PROJECT_ROOT / "data" / "processed" / "week4_backtest_results.csv")
-    parser.add_argument("--weights", type=Path, default=PROJECT_ROOT / "data" / "processed" / "week4_allocation_weights.csv")
+    parser.add_argument("--results", type=Path, default=PROJECT_ROOT / "data" / "processed" / "backtest_results.csv")
+    parser.add_argument("--weights", type=Path, default=PROJECT_ROOT / "data" / "processed" / "allocation_weights.csv")
     args = parser.parse_args()
 
     data = load_week1_outputs()

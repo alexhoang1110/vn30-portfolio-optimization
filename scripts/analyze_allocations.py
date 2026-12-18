@@ -14,7 +14,7 @@ from src.data_loader import PROJECT_ROOT, load_outstanding_shares, load_week1_ou
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "data" / "processed" / "week3_allocation_weights.csv")
+    parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "data" / "processed" / "baseline_allocation_weights.csv")
     parser.add_argument("--plot", action="store_true", help="Save an allocation chart")
     args = parser.parse_args()
 

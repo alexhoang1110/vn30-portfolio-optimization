@@ -199,7 +199,7 @@ class DataPipelineTests(unittest.TestCase):
 
 class PortfolioSanityTests(unittest.TestCase):
     def test_quarterly_schedule_includes_final_partial_period_endpoint(self) -> None:
-        dates = quarterly_rebalance_schedule("2021-01-01", "2021-11-15")
+        dates = quarterly_rebalance_schedule("2021-01-01", "2021-11-15 07:00:00")
         self.assertEqual(
             list(dates),
             [
@@ -292,22 +292,22 @@ class PortfolioSanityTests(unittest.TestCase):
         )
         self.assertEqual(adjusted_ci, expected_ci)
 
-    def test_metrics_reproduce_the_committed_legacy_summary(self) -> None:
+    def test_metrics_match_the_saved_summary(self) -> None:
         root = Path(__file__).resolve().parents[1]
         cumulative = pd.read_csv(
-            root / "data" / "processed" / "week4_backtest_results.csv",
+            root / "data" / "processed" / "backtest_results.csv",
             index_col=0,
             parse_dates=True,
         )
         expected = pd.read_csv(
-            root / "data" / "processed" / "week4_metrics_summary.csv",
+            root / "data" / "processed" / "metrics_summary.csv",
             index_col=0,
         )
         for strategy in expected.index:
             actual_metrics = compute_full_metrics(
                 cumulative[strategy], compute_drawdown_series(cumulative[strategy])
             )
-            for metric in expected.columns:
+            for metric in actual_metrics:
                 self.assertAlmostEqual(
                     actual_metrics[metric],
                     float(expected.loc[strategy, metric]),

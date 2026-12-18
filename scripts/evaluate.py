@@ -37,8 +37,8 @@ def _read_weights(path: Path) -> dict[str, dict[pd.Timestamp, pd.Series]]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--results", type=Path, default=PROJECT_ROOT / "data" / "processed" / "week4_backtest_results.csv")
-    parser.add_argument("--weights", type=Path, default=PROJECT_ROOT / "data" / "processed" / "week4_allocation_weights.csv")
+    parser.add_argument("--results", type=Path, default=PROJECT_ROOT / "data" / "processed" / "backtest_results.csv")
+    parser.add_argument("--weights", type=Path, default=PROJECT_ROOT / "data" / "processed" / "allocation_weights.csv")
     parser.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "data" / "processed")
     parser.add_argument("--risk-free-rate", type=float, default=RISK_FREE_RATE)
     parser.add_argument("--periods-per-year", type=int, default=4)
@@ -76,11 +76,11 @@ def main() -> None:
         metrics[strategy] = values
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame.from_dict(metrics, orient="index").to_csv(args.output_dir / "week4_metrics_summary.csv", index_label="strategy")
-    drawdowns.to_csv(args.output_dir / "week4_drawdowns.csv", index_label="date")
-    drawdown_summary(drawdowns).to_csv(args.output_dir / "week4_drawdown_summary.csv", index_label="strategy")
-    hhi.to_csv(args.output_dir / "week4_hhi_over_time.csv", index_label="date")
-    turnover.to_csv(args.output_dir / "week4_turnover.csv", index_label="date")
+    pd.DataFrame.from_dict(metrics, orient="index").to_csv(args.output_dir / "metrics_summary.csv", index_label="strategy")
+    drawdowns.to_csv(args.output_dir / "drawdowns.csv", index_label="date")
+    drawdown_summary(drawdowns).to_csv(args.output_dir / "drawdown_summary.csv", index_label="strategy")
+    hhi.to_csv(args.output_dir / "hhi_over_time.csv", index_label="date")
+    turnover.to_csv(args.output_dir / "turnover.csv", index_label="date")
 
     data = load_week1_outputs()
     shares = load_outstanding_shares()
@@ -103,7 +103,7 @@ def main() -> None:
             {"confidence": confidence, **compute_full_metrics(series, risk_free_rate=args.risk_free_rate)}
         )
     sensitivity_frame = pd.DataFrame(sensitivity)
-    sensitivity_frame.to_csv(args.output_dir / "week5_confidence_sensitivity.csv", index_label="date")
+    sensitivity_frame.to_csv(args.output_dir / "confidence_sensitivity.csv", index_label="date")
     summary_rows.append(
         {
             "confidence": 0.5,
@@ -111,7 +111,7 @@ def main() -> None:
         }
     )
     pd.DataFrame(summary_rows).sort_values("confidence").to_csv(
-        args.output_dir / "week5_confidence_sensitivity_summary.csv", index=False
+        args.output_dir / "confidence_sensitivity_summary.csv", index=False
     )
     print(f"Saved evaluation tables to {args.output_dir}")
 
@@ -119,10 +119,10 @@ def main() -> None:
         import matplotlib.pyplot as plt
 
         for table, title, filename in (
-            (results, "Cumulative portfolio value", "week4_cumulative_returns.png"),
-            (drawdowns, "Portfolio drawdowns", "week4_drawdowns.png"),
-            (hhi, "Portfolio concentration (HHI)", "week4_hhi_over_time.png"),
-            (sensitivity_frame, "Black-Litterman confidence sensitivity", "week5_confidence_sensitivity.png"),
+            (results, "Cumulative portfolio value", "cumulative_returns.png"),
+            (drawdowns, "Portfolio drawdowns", "drawdowns.png"),
+            (hhi, "Portfolio concentration (HHI)", "hhi_over_time.png"),
+            (sensitivity_frame, "Black-Litterman confidence sensitivity", "confidence_sensitivity.png"),
         ):
             ax = table.plot(figsize=(12, 6))
             ax.set_title(title)

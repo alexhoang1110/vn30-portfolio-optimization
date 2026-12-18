@@ -6,6 +6,7 @@ import json
 import os
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -76,6 +77,78 @@ def _atomic_json(payload: dict[str, object], path: Path) -> None:
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _get_universe_symbols(raw_dir: Path, current_symbols: list[str] | None = None) -> list[str]:
+    """Return the union of the saved current basket and historical members."""
+    current_path = raw_dir / "vn30_current_members.csv"
+    if current_symbols is None:
+        current_frame = pd.read_csv(current_path)
+        current_symbols = current_frame["symbol"].dropna().astype(str).str.upper().str.strip().tolist()
+    changes = pd.read_csv(raw_dir / "vn30_membership_changes.csv")
+    historical_symbols = (
+        changes.loc[changes["symbol"].notna(), "symbol"].astype(str).str.upper().str.strip().tolist()
+    )
+    return sorted(set(current_symbols) | set(historical_symbols))
+
+
+def _fetch_share_rows(
+    reference: Any, symbols: list[str], snapshot_date: str, source: str
+) -> tuple[list[dict[str, object]], list[str]]:
+    share_rows: list[dict[str, object]] = []
+    missing_share_symbols: list[str] = []
+    for symbol in symbols:
+        try:
+            listing = reference.company(symbol).listing()
+        except Exception:
+            missing_share_symbols.append(symbol)
+            continue
+        if listing is None or listing.empty or "outstanding_shares" not in listing.columns:
+            missing_share_symbols.append(symbol)
+            continue
+        value = pd.to_numeric(listing["outstanding_shares"], errors="coerce").dropna()
+        if value.empty or value.iloc[0] <= 0:
+            missing_share_symbols.append(symbol)
+            continue
+        share_rows.append(
+            {
+                "symbol": symbol,
+                "outstanding_shares": int(value.iloc[0]),
+                "snapshot_date": snapshot_date,
+                "source": source,
+            }
+        )
+    return share_rows, missing_share_symbols
+
+
+def download_outstanding_shares_snapshot(
+    raw_dir: str | Path | None = None,
+    shares_source: str = "fhsc",
+) -> dict[str, object]:
+    """Fetch only a dated share-count snapshot, leaving market data untouched."""
+    raw_dir = _resolve(raw_dir, PROJECT_ROOT / "data" / "raw")
+    try:
+        from vnstock import Reference
+    except ImportError as error:
+        raise RuntimeError("Install the pinned vnstock 6 dependencies from requirements.txt first") from error
+
+    symbols = _get_universe_symbols(raw_dir)
+    snapshot_date = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).date().isoformat()
+    reference = Reference(shares_source)
+    share_rows, missing_share_symbols = _fetch_share_rows(reference, symbols, snapshot_date, shares_source)
+    if not share_rows:
+        raise RuntimeError("The selected shares source returned no outstanding-share rows")
+
+    snapshot_path = raw_dir / "vn30_outstanding_shares.csv"
+    _atomic_csv(pd.DataFrame(share_rows), snapshot_path)
+    return {
+        "symbols_requested": len(symbols),
+        "share_rows": len(share_rows),
+        "symbols_without_share_snapshot": missing_share_symbols,
+        "snapshot_date": snapshot_date,
+        "shares_source": shares_source,
+        "snapshot": str(snapshot_path.resolve()),
+    }
 
 
 def download_vnstock_data(
@@ -168,29 +241,7 @@ def download_vnstock_data(
 
     reference = Reference(shares_source)
     snapshot_date = today
-    share_rows: list[dict[str, object]] = []
-    missing_share_symbols: list[str] = []
-    for symbol in symbols:
-        try:
-            listing = reference.company(symbol).listing()
-        except Exception:
-            missing_share_symbols.append(symbol)
-            continue
-        if listing is None or listing.empty or "outstanding_shares" not in listing.columns:
-            missing_share_symbols.append(symbol)
-            continue
-        value = pd.to_numeric(listing["outstanding_shares"], errors="coerce").dropna()
-        if value.empty or value.iloc[0] <= 0:
-            missing_share_symbols.append(symbol)
-            continue
-        share_rows.append(
-            {
-                "symbol": symbol,
-                "outstanding_shares": int(value.iloc[0]),
-                "snapshot_date": snapshot_date,
-                "source": shares_source,
-            }
-        )
+    share_rows, missing_share_symbols = _fetch_share_rows(reference, symbols, snapshot_date, shares_source)
 
     if not share_rows:
         raise RuntimeError(

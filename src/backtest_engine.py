@@ -21,6 +21,12 @@ def quarterly_rebalance_schedule(start_date: str | pd.Timestamp, end_date: str |
     """Return quarter starts plus the final data date as the last exit point."""
     start = pd.Timestamp(start_date)
     end = pd.Timestamp(end_date)
+    if start.tzinfo is not None:
+        start = start.tz_convert("Asia/Ho_Chi_Minh").tz_localize(None)
+    if end.tzinfo is not None:
+        end = end.tz_convert("Asia/Ho_Chi_Minh").tz_localize(None)
+    start = start.normalize()
+    end = end.normalize()
     if end <= start:
         raise ValueError("Backtest end date must be after its start date")
     quarter_starts = pd.date_range(start=start, end=end, freq="QS")
@@ -75,6 +81,26 @@ def compute_momentum_views(
         return {}
     momentum = price_history[eligible].ffill(limit=5).pct_change(TRADING_DAYS_PER_YEAR).iloc[-1].dropna()
     return (momentum.sort_values(ascending=False).head(5) / 10.0).to_dict()
+
+
+def _max_sharpe_or_min_volatility(
+    expected: pd.Series,
+    covariance: pd.DataFrame,
+    risk_free_rate: float,
+    rebalance_date: pd.Timestamp,
+    strategy_name: str,
+) -> pd.Series:
+    """Use minimum volatility if no asset has forecast return above cash."""
+    frontier = EfficientFrontier(expected, covariance)
+    max_expected = float(expected.max())
+    if max_expected <= risk_free_rate:
+        print(
+            f"Warning: {strategy_name} on {pd.Timestamp(rebalance_date).date()} has no expected return "
+            f"above the {risk_free_rate:.2%} risk-free rate (maximum: {max_expected:.2%}); "
+            "using the minimum-volatility portfolio for this rebalance."
+        )
+        return pd.Series(frontier.min_volatility(), dtype=float)
+    return pd.Series(frontier.max_sharpe(risk_free_rate=risk_free_rate), dtype=float)
 
 
 def compute_weights_at_date(
@@ -132,8 +158,8 @@ def compute_weights_at_date(
     covariance = CovarianceShrinkage(model_prices).ledoit_wolf()
     expected = expected_returns.mean_historical_return(model_prices)
 
-    markowitz = pd.Series(
-        EfficientFrontier(expected, covariance).max_sharpe(risk_free_rate=risk_free_rate), dtype=float
+    markowitz = _max_sharpe_or_min_volatility(
+        expected, covariance, risk_free_rate, date, "Markowitz"
     )
 
     index_history = vn30_index.loc[vn30_index.index < date].dropna()
@@ -158,8 +184,8 @@ def compute_weights_at_date(
     else:
         bl_returns = prior
         bl_covariance = covariance
-    black_litterman_weights = pd.Series(
-        EfficientFrontier(bl_returns, bl_covariance).max_sharpe(risk_free_rate=risk_free_rate), dtype=float
+    black_litterman_weights = _max_sharpe_or_min_volatility(
+        bl_returns, bl_covariance, risk_free_rate, date, "Black-Litterman"
     )
 
     result = {

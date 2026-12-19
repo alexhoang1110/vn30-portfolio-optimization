@@ -24,13 +24,13 @@ The selector uses the latest effective count whose effective and available dates
 After configuring the FHSC provider credentials in the vnstock environment or keyring, run locally from an authorized network.
 
 ```powershell
-python -m scripts.crawl_shares_history --symbols ACB FPT
+python -m scripts.crawl_shares_history --symbols ACB FPT --output data/raw/ab_fpt_candidates.csv
 python -m scripts.crawl_shares_history --output data/raw/vn30_shares_crawl_full.csv
 ```
 
-The default report-period window is 2019-01-01 through 2026-01-07. The full run uses the union of saved VN30 members. `--start`, `--end`, `--delay` and `--par-value` can be adjusted. Existing outputs require `--overwrite`. The adjacent manifest records source, retrieval time and per-symbol failures. A nonzero exit indicates at least one symbol returned no matching rows or failed.
+The default report-period window is 2019-01-01 through the study cutoff in `src/config.py`, currently 2026-07-01. The full run uses the union of saved VN30 members. `--start`, `--end`, `--delay` and `--par-value` can be adjusted. Existing outputs require `--overwrite`. The adjacent manifest records source, retrieval time and per-symbol failures. A nonzero exit indicates at least one symbol returned no matching rows or failed.
 
-Vnstock 6 does not provide a complete daily outstanding-share history. This command reads quarterly `BS_CHARTER_CAPITAL` from FHSC balance sheets and estimates **issued shares** using an assumed par value of 10,000 VND. Unknown units are left unestimated. The output is a staging CSV and does not modify the verified history or supply backtest inputs automatically. Provider coverage and access may limit the returned periods.
+Vnstock 6 does not provide a complete daily outstanding-share history. The default `ratio` method estimates shares from quarterly `market_cap / pb / book_value_per_share` and checks against the latest FHSC listing when available. The optional `--method balance_sheet` mode reads `BS_CHARTER_CAPITAL` and estimates **issued shares** using an assumed par value of 10,000 VND. Unknown units are left unestimated in that mode. The output is a staging CSV and does not modify the verified history or supply backtest inputs automatically. Provider coverage and access may limit the returned periods.
 
 ## Filing dates
 

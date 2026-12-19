@@ -24,7 +24,7 @@ from src.data_pipeline import (
     normalise_trading_dates,
     process_raw_data,
 )
-from src.data_loader import download_vnstock_data
+from src.data_loader import download_vnstock_data, research_end_date, validate_research_window
 from src.metrics import (
     bootstrap_sharpe_ci,
     compute_drawdown_series,
@@ -36,6 +36,26 @@ from src.metrics import (
 
 
 class DataPipelineTests(unittest.TestCase):
+    def test_research_window_respects_saved_coverage(self) -> None:
+        dates = pd.to_datetime(["2020-01-01", "2020-02-01"])
+        data = {"prices_pivot": pd.DataFrame(index=dates), "vn30_index": pd.Series(index=dates, dtype=float),
+                "pit_membership": {dates[0]: ["A"]},
+                "coverage": {"price_start": "2020-01-01", "price_end": "2020-02-01",
+                             "index_end": "2020-02-01", "membership_reviewed_through": "2020-01-15"}}
+        validate_research_window(data, "2020-01-01", "2020-01-15")
+        with self.assertRaisesRegex(ValueError, "outside saved, reviewed coverage"):
+            validate_research_window(data, "2020-01-01", "2020-02-01")
+
+    def test_study_cutoff_applies_even_with_later_data(self) -> None:
+        dates = pd.to_datetime(["2020-01-01", "2026-09-01"])
+        data = {"prices_pivot": pd.DataFrame(index=dates), "vn30_index": pd.Series(index=dates, dtype=float),
+                "pit_membership": {dates[0]: ["A"]},
+                "coverage": {"price_start": "2020-01-01", "price_end": "2026-09-01",
+                             "index_end": "2026-09-01", "membership_reviewed_through": "2026-09-01"}}
+        self.assertEqual(research_end_date(data), pd.Timestamp("2026-07-01"))
+        with self.assertRaisesRegex(ValueError, "outside saved, reviewed coverage"):
+            validate_research_window(data, "2020-01-01", "2026-08-03")
+
     def test_daily_dates_support_mixed_local_and_offset_timestamps(self) -> None:
         values = pd.Series([
             "2022-06-10 07:00:00+07:00",

@@ -9,7 +9,7 @@ import pandas as pd
 
 from src.backtest_engine import quarterly_rebalance_schedule, run_backtest
 from src.config import RISK_FREE_RATE
-from src.data_loader import PROJECT_ROOT, load_research_shares, load_week1_outputs
+from src.data_loader import PROJECT_ROOT, load_research_shares, load_week1_outputs, research_end_date, validate_research_window
 
 
 def main() -> None:
@@ -28,7 +28,8 @@ def main() -> None:
     data = load_week1_outputs()
     shares = load_research_shares(args.shares_mode, args.shares_history)
     prices = data["prices_pivot"]
-    end_date = pd.Timestamp(args.end_date) if args.end_date else prices.index.max()
+    end_date = pd.Timestamp(args.end_date) if args.end_date else research_end_date(data)
+    validate_research_window(data, args.start_date, end_date)
     dates = quarterly_rebalance_schedule(args.start_date, end_date)
 
     audit: list[pd.DataFrame] = []

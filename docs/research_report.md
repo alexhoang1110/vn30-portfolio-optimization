@@ -23,7 +23,9 @@ This study compares equal-weight, market-cap, Markowitz and Black–Litterman po
 
 Black–Litterman achieved the highest CAGR in this run. Equal-weight had a slightly higher Sharpe and substantially lower volatility and concentration. Markowitz had the largest endpoint drawdown and highest average concentration. Market-cap had the lowest volatility and CAGR. Mean target-weight turnover was 37.83% for Black–Litterman, 39.08% for Markowitz, 7.07% for market-cap and 2.06% for equal-weight.
 
-The Black–Litterman bootstrap Sharpe interval was approximately -0.407 to 1.265. Equal-weight's interval was -0.304 to 1.455. Both are wide and include zero. These resampled quarterly results do not establish a persistent advantage.
+Across 22 allocations, 659 of 660 member-rebalance observations were selected. ROS was excluded on January 1, 2021 for lack of pre-rebalance prices. Markowitz reached an HHI of 1.000 in at least one allocation, indicating a single-stock portfolio. Its maximum endpoint drawdown occurred on January 1, 2024 and had not recovered by the study end. The July 1, 2026 share-coverage panel selects 2026-Q1 estimates dated available May 30 under the assumed lag. July 1 is the final backtest exit endpoint.
+
+The Black–Litterman bootstrap Sharpe interval was approximately -0.407 to 1.265. Equal-weight's interval was -0.304 to 1.455. Market-cap and Markowitz intervals were -0.504 to 1.265 and -0.458 to 1.261, respectively. All four include zero. These resampled quarterly results do not establish a persistent advantage.
 
 | Black–Litterman confidence | CAGR | Volatility | Sharpe |
 |---|---:|---:|---:|

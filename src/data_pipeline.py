@@ -167,6 +167,7 @@ def process_raw_data(
             f"Current-members snapshot ({snapshot_date.date()}) is older than raw prices "
             f"({latest_price_date.date()}); update the local membership anchor after reviewing intervening events."
         )
+    reviewed_through = snapshot_date
     if "membership_reviewed_through" in current.columns:
         reviewed_through = pd.to_datetime(current["membership_reviewed_through"], errors="raise").max()
         if pd.notna(reviewed_through) and reviewed_through < snapshot_date:
@@ -195,6 +196,21 @@ def process_raw_data(
     finally:
         temporary.unlink(missing_ok=True)
 
+    coverage = {
+        "price_start": prices.index.min().date().isoformat(),
+        "price_end": prices.index.max().date().isoformat(),
+        "index_end": index.index.max().date().isoformat(),
+        "membership_snapshot_date": snapshot_date.date().isoformat(),
+        "membership_reviewed_through": reviewed_through.date().isoformat() if pd.notna(reviewed_through) else snapshot_date.date().isoformat(),
+    }
+    coverage_path = processed_dir / "vn30_data_coverage.json"
+    temporary = coverage_path.with_name(coverage_path.name + ".tmp")
+    try:
+        temporary.write_text(json.dumps(coverage, indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, coverage_path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
     returns = log_returns.abs().gt(0.3).sum().loc[lambda counts: counts.gt(0)]
     missing_before = raw_prices.pivot(index="time", columns="symbol", values="close").isna().mean()
     return {
@@ -202,6 +218,7 @@ def process_raw_data(
         "symbols": len(prices.columns),
         "membership_snapshots": len(membership),
         "anchor_date": snapshot_date.date().isoformat(),
+        "coverage": coverage,
         "symbols_with_large_daily_log_returns": returns.to_dict(),
         "symbols_with_missing_raw_prices": int(missing_before.gt(0).sum()),
         "processed_dir": str(processed_dir.resolve()),

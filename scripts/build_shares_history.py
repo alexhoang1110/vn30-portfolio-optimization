@@ -9,7 +9,7 @@ import pandas as pd
 
 from src.allocation_baseline import get_symbols_at_period
 from src.backtest_engine import quarterly_rebalance_schedule
-from src.data_loader import PROJECT_ROOT, load_week1_outputs
+from src.data_loader import PROJECT_ROOT, load_week1_outputs, research_end_date, validate_research_window
 from src.shares_history import build_share_panel, load_share_history
 
 
@@ -24,7 +24,8 @@ def main() -> None:
 
     history = load_share_history(args.input)
     data = load_week1_outputs()
-    end_date = args.end_date or data["prices_pivot"].index.max()
+    end_date = args.end_date or research_end_date(data)
+    validate_research_window(data, args.start_date, end_date)
     dates = quarterly_rebalance_schedule(args.start_date, end_date)
     baskets = {date: get_symbols_at_period(data["pit_membership"], date) or [] for date in dates}
     panel = build_share_panel(history, dates, baskets)

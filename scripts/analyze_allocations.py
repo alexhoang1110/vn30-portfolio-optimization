@@ -7,9 +7,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.allocation_baseline import get_symbols_at_latest_period
 from src.backtest_engine import compute_weights_at_date
-from src.data_loader import PROJECT_ROOT, load_research_shares, load_week1_outputs
+from src.data_loader import PROJECT_ROOT, load_research_shares, load_week1_outputs, research_end_date, validate_research_window
 
 
 def main() -> None:
@@ -18,11 +17,13 @@ def main() -> None:
     parser.add_argument("--plot", action="store_true", help="Save an allocation chart")
     parser.add_argument("--shares-mode", choices=["history", "snapshot"], default="history")
     parser.add_argument("--shares-history", type=Path, help="Verified share-history CSV")
+    parser.add_argument("--as-of", help="Rebalance date; defaults to the last saved price date")
     args = parser.parse_args()
 
     data = load_week1_outputs()
     shares = load_research_shares(args.shares_mode, args.shares_history)
-    _, latest_date = get_symbols_at_latest_period(data["pit_membership"])
+    latest_date = pd.Timestamp(args.as_of) if args.as_of else research_end_date(data)
+    validate_research_window(data, latest_date, latest_date)
     weights = compute_weights_at_date(
         latest_date,
         data["prices_pivot"],

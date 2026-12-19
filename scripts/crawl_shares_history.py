@@ -8,6 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from src.config import STUDY_END_DATE
 from src.data_loader import PROJECT_ROOT, _atomic_csv, _atomic_json, _get_universe_symbols
 from src.shares_crawl import (
     BALANCE_SHEET_SOURCE,
@@ -39,7 +40,7 @@ def main() -> None:
         help="ratio implies shares from market_cap / pb / book_value_per_share; balance_sheet uses legacy charter-capital extraction",
     )
     parser.add_argument("--start", type=date.fromisoformat, default=date(2019, 1, 1))
-    parser.add_argument("--end", type=date.fromisoformat, default=date(2026, 7, 1))
+    parser.add_argument("--end", type=date.fromisoformat, default=date.fromisoformat(STUDY_END_DATE))
     parser.add_argument("--symbols", nargs="+", help="Optional subset of saved VN30 members (space or comma separated)")
     parser.add_argument("--par-value", type=int, default=10000, help="Assumed VND per issued share (balance_sheet mode only)")
     parser.add_argument("--delay", type=float, default=1.0, help="Seconds between requests")

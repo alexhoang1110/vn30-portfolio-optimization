@@ -5,6 +5,7 @@ A reproducible, offline research pipeline comparing equal-weight, market-cap, Ma
 ## Study snapshot
 
 - Price history covers January 2019 to July 1, 2026. The quarterly backtest runs from January 1, 2021 to July 1, 2026, with 23 endpoints and 22 holding intervals.
+- The study cutoff is `STUDY_END_DATE` in `src/config.py`. Research commands default to the earlier of this cutoff and the saved data coverage. Changes effective after the cutoff are outside this study.
 - The pipeline reconstructs historical membership from a dated basket and recorded changes. Some older events still need verification against primary HOSE announcements.
 - The saved results use quarterly FHSC ratio-based share estimates, with a 60-day publication lag where filing dates are missing. These estimates can still introduce look-ahead bias.
 - The study uses saved inputs and needs no API key to reproduce. The results are historical simulations with the limitations described in the [research report](docs/research_report.md).
@@ -21,6 +22,8 @@ The backtest now uses a common, data-eligible subset of each historical basket. 
 | Black–Litterman | 16.22% | 29.63% | 0.524 | -26.96% |
 
 Black–Litterman led by CAGR. Equal-weight had a slightly higher Sharpe and lower volatility and concentration. Metrics use quarterly portfolio endpoints and a 3.5% annual risk-free rate. Drawdowns between endpoints are not captured. See [metrics](data/processed/metrics_summary.csv) and [the report](docs/research_report.md) for assumptions and uncertainty.
+
+The latest run selected 659 of 660 member-rebalance observations across 22 allocations. ROS was excluded at the first rebalance because its saved prices lack the required history. Black–Litterman had 37.83% mean target-weight turnover and 0.175 mean HHI. The Sharpe bootstrap intervals for all four strategies include zero. See [universe coverage](data/processed/universe_coverage.csv) and [sensitivity results](data/processed/confidence_sensitivity_summary.csv).
 
 ![Cumulative portfolio value](outputs/cumulative_returns.png)
 

@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from src.config import STUDY_END_DATE
 from src.data_pipeline import normalise_trading_dates
 from src.shares_history import load_share_history
 
@@ -31,13 +32,38 @@ def load_week1_outputs(data_dir: str | Path | None = None) -> dict[str, object]:
     index = pd.read_csv(data_dir / "vn30_index_processed.csv", index_col=0, parse_dates=True).squeeze("columns")
     with (data_dir / "vn30_membership_point_in_time.json").open(encoding="utf-8") as stream:
         raw_membership = json.load(stream)
+    coverage_path = data_dir / "vn30_data_coverage.json"
+    if not coverage_path.exists():
+        raise FileNotFoundError(f"Missing {coverage_path}. Run python -m scripts.build_data offline first.")
+    with coverage_path.open(encoding="utf-8") as stream:
+        coverage = json.load(stream)
     membership = {pd.Timestamp(date): symbols for date, symbols in raw_membership.items()}
     return {
         "prices_pivot": prices,
         "log_returns": log_returns,
         "pit_membership": membership,
         "vn30_index": index,
+        "coverage": coverage,
     }
+
+
+def research_end_date(data: dict[str, Any]) -> pd.Timestamp:
+    """Return the last date covered by the study and saved inputs."""
+    coverage = data["coverage"]
+    return min(pd.Timestamp(STUDY_END_DATE), data["prices_pivot"].index.max(), data["vn30_index"].index.max(),
+               pd.Timestamp(coverage["price_end"]), pd.Timestamp(coverage["index_end"]),
+               pd.Timestamp(coverage["membership_reviewed_through"]))
+
+
+def validate_research_window(data: dict[str, Any], start: str | pd.Timestamp, end: str | pd.Timestamp) -> None:
+    """Reject windows beyond the study or saved, reviewed inputs."""
+    start, end = pd.Timestamp(start).normalize(), pd.Timestamp(end).normalize()
+    coverage = data["coverage"]
+    earliest = max(pd.Timestamp(coverage["price_start"]), min(data["pit_membership"]))
+    latest = research_end_date(data)
+    if start < earliest or end > latest or end < start:
+        raise ValueError(f"Requested window {start.date()} to {end.date()} is outside saved, reviewed coverage "
+                         f"{earliest.date()} to {latest.date()}. Refresh inputs and review membership first.")
 
 
 def load_outstanding_shares(path: str | Path | None = None) -> pd.Series:
@@ -204,7 +230,7 @@ def download_vnstock_data(
         raise ValueError("Price dates must satisfy start_date <= end_date <= today")
     if snapshot_date > today or reviewed_through > today:
         raise ValueError("Membership snapshot and review dates cannot be in the future")
-    if reviewed_through < snapshot_date or end_date > snapshot_date:
+    if reviewed_through < snapshot_date or end_date > reviewed_through:
         raise ValueError("Update the local VN30 members and changes, then review through the requested end date")
     if keep_shares:
         shares_path = raw_dir / "vn30_outstanding_shares.csv"

@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import os
+import warnings
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+
+from src.data_pipeline import normalise_trading_dates
+from src.shares_history import load_share_history
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -42,7 +46,7 @@ def load_outstanding_shares(path: str | Path | None = None) -> pd.Series:
     if not path.exists():
         raise FileNotFoundError(
             f"Outstanding-share snapshot is missing: {path}. "
-            "Run `python -m scripts.build_data --download` after configuring the SSI/FHSC source keys."
+            "Run `python -m scripts.build_data --download-shares-only` after configuring the FHSC source key."
         )
     frame = pd.read_csv(path)
     required = {"symbol", "outstanding_shares", "snapshot_date"}
@@ -55,6 +59,17 @@ def load_outstanding_shares(path: str | Path | None = None) -> pd.Series:
     frame = frame.dropna(subset=["symbol", "outstanding_shares", "snapshot_date"])
     frame = frame[frame["outstanding_shares"] > 0].sort_values("snapshot_date")
     return frame.drop_duplicates("symbol", keep="last").set_index("symbol")["outstanding_shares"]
+
+
+def load_research_shares(mode: str = "history", history_path: str | Path | None = None) -> pd.DataFrame | pd.Series:
+    """Load historical records by default; legacy snapshots require explicit opt-in."""
+    if mode == "history":
+        path = _resolve(history_path, PROJECT_ROOT / "data" / "raw" / "vn30_outstanding_shares_history.csv")
+        return load_share_history(path)
+    if mode == "snapshot":
+        warnings.warn("Using a single share snapshot introduces look-ahead bias in historical results.", stacklevel=2)
+        return load_outstanding_shares()
+    raise ValueError(f"Unknown shares mode: {mode}")
 
 
 def _atomic_csv(frame: pd.DataFrame, path: Path, index: bool = False) -> None:
@@ -86,8 +101,10 @@ def _get_universe_symbols(raw_dir: Path, current_symbols: list[str] | None = Non
         current_frame = pd.read_csv(current_path)
         current_symbols = current_frame["symbol"].dropna().astype(str).str.upper().str.strip().tolist()
     changes = pd.read_csv(raw_dir / "vn30_membership_changes.csv")
+    actions = changes["action"].astype(str).str.strip().str.upper()
     historical_symbols = (
-        changes.loc[changes["symbol"].notna(), "symbol"].astype(str).str.upper().str.strip().tolist()
+        changes.loc[actions.isin(["ADD", "REMOVE"]) & changes["symbol"].notna(), "symbol"]
+        .astype(str).str.upper().str.strip().tolist()
     )
     return sorted(set(current_symbols) | set(historical_symbols))
 
@@ -155,76 +172,87 @@ def download_vnstock_data(
     raw_dir: str | Path | None = None,
     start_date: str = "2019-01-01",
     end_date: str | None = None,
-    market_source: str = "ssi",
+    market_source: str = "dnse",
     shares_source: str = "fhsc",
-    refresh_membership: bool = False,
-    membership_reviewed_through: str | None = None,
+    update_latest: bool = False,
+    keep_shares: bool = False,
+    use_saved_prices_for: list[str] | None = None,
 ) -> dict[str, object]:
     """Fetch raw VN30 inputs with vnstock 6; credentials stay in env/keyring.
 
-    Historical membership changes remain a reviewed project input. Refreshing
-    the current basket therefore requires the caller to state the date through
-    which those events were checked.
+    Membership is always read from the manually reviewed local files.
+    Updating through today requires a local anchor reviewed through today.
     """
     raw_dir = _resolve(raw_dir, PROJECT_ROOT / "data" / "raw")
     current_path = raw_dir / "vn30_current_members.csv"
     downloaded_at = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh"))
     today = downloaded_at.date().isoformat()
-    if end_date is None:
-        if refresh_membership:
-            end_date = today
-        else:
-            existing_snapshot = pd.read_csv(current_path, parse_dates=["snapshot_date"])["snapshot_date"].max()
-            end_date = pd.Timestamp(existing_snapshot).date().isoformat()
-    elif not refresh_membership:
-        existing_snapshot = pd.read_csv(current_path, parse_dates=["snapshot_date"])["snapshot_date"].max()
-        if pd.Timestamp(end_date).normalize() > pd.Timestamp(existing_snapshot).normalize():
-            raise ValueError("Refresh and review current VN30 membership before downloading prices past its snapshot date")
-    if refresh_membership and not membership_reviewed_through:
-        raise ValueError(
-            "Pass --membership-reviewed-through when refreshing the current basket, "
-            "after reviewing membership changes through that date."
-        )
-    if refresh_membership and pd.Timestamp(membership_reviewed_through).date().isoformat() != today:
-        raise ValueError(
-            "Membership events must be reviewed through the current-members snapshot date; "
-            "future review dates are not valid."
-        )
+    if update_latest and end_date is not None:
+        raise ValueError("Choose either update_latest or end_date")
+    current_frame = pd.read_csv(current_path)
+    required = {"snapshot_date", "membership_reviewed_through", "symbol"}
+    if not required.issubset(current_frame.columns) or current_frame.empty:
+        raise ValueError("The local members file needs snapshot_date, membership_reviewed_through and symbol")
+    snapshots = pd.to_datetime(current_frame["snapshot_date"], errors="raise").dt.normalize()
+    reviewed = pd.to_datetime(current_frame["membership_reviewed_through"], errors="raise").dt.normalize()
+    if snapshots.isna().any() or reviewed.isna().any() or snapshots.nunique() != 1 or reviewed.nunique() != 1:
+        raise ValueError("The local members file must have one complete snapshot and review date")
+    snapshot_date = snapshots.iloc[0].date().isoformat()
+    reviewed_through = reviewed.iloc[0].date().isoformat()
+    end_date = today if update_latest else (end_date or snapshot_date)
+    if not pd.Timestamp(start_date) <= pd.Timestamp(end_date) <= pd.Timestamp(today):
+        raise ValueError("Price dates must satisfy start_date <= end_date <= today")
+    if snapshot_date > today or reviewed_through > today:
+        raise ValueError("Membership snapshot and review dates cannot be in the future")
+    if reviewed_through < snapshot_date or end_date > snapshot_date:
+        raise ValueError("Update the local VN30 members and changes, then review through the requested end date")
+    if keep_shares:
+        shares_path = raw_dir / "vn30_outstanding_shares.csv"
+        shares_frame = pd.read_csv(shares_path)
+        if not {"symbol", "outstanding_shares", "snapshot_date", "source"}.issubset(shares_frame.columns) or shares_frame.empty:
+            raise ValueError("--keep-shares requires a valid saved share snapshot")
 
     try:
         from vnstock import Market, Reference
     except ImportError as error:
         raise RuntimeError("Install the pinned vnstock 6 dependencies from requirements.txt first") from error
 
-    changes = pd.read_csv(raw_dir / "vn30_membership_changes.csv")
-    if refresh_membership:
-        members = Reference("ssi").index("VN30").members()
-        member_column = next((c for c in members.columns if c.lower() in {"symbol", "ticker"}), None)
-        if member_column is None:
-            raise ValueError(f"SSI VN30 members response has no symbol column: {list(members.columns)}")
-        current_symbols = sorted(set(members[member_column].dropna().astype(str).str.upper().str.strip()))
-        current_frame = pd.DataFrame(
-            {
-                "snapshot_date": today,
-                "effective_from": today,
-                "membership_reviewed_through": membership_reviewed_through,
-                "symbol": current_symbols,
-                "source": f"vnstock Reference(ssi), captured {today}",
+    current_symbols = sorted(set(current_frame["symbol"].dropna().astype(str).str.upper().str.strip()))
+    symbols = _get_universe_symbols(raw_dir, current_symbols)
+    saved_symbols = {symbol.strip().upper() for symbol in (use_saved_prices_for or [])}
+    if saved_symbols - set(symbols):
+        raise ValueError(f"Saved-price symbols are outside the VN30 universe: {sorted(saved_symbols - set(symbols))}")
+    saved_prices: dict[str, pd.DataFrame] = {}
+    saved_price_metadata: dict[str, dict[str, object]] = {}
+    if saved_symbols:
+        previous = pd.read_csv(raw_dir / "vn30_all_prices_raw.csv")
+        if not {"time", "symbol", "close"}.issubset(previous.columns):
+            raise ValueError("The saved raw price file needs time, symbol and close columns")
+        dates = normalise_trading_dates(previous["time"]).dt.date.astype(str)
+        previous = previous.loc[dates.between(start_date, end_date)].copy()
+        previous["symbol"] = previous["symbol"].astype(str).str.strip().str.upper()
+        for symbol in sorted(saved_symbols):
+            rows = previous.loc[previous["symbol"].eq(symbol)].copy()
+            if rows.empty:
+                raise ValueError(f"No saved {symbol} prices in the requested date range")
+            saved_prices[symbol] = rows
+            saved_price_metadata[symbol] = {
+                "source": "previous raw snapshot",
+                "rows": len(rows),
+                "first_date": str(rows["time"].min())[:10],
+                "last_date": str(rows["time"].max())[:10],
             }
-        )
-    else:
-        current_frame = pd.read_csv(current_path)
-        current_symbols = sorted(set(current_frame["symbol"].dropna().astype(str).str.upper().str.strip()))
-
-    symbols = sorted(
-        set(current_symbols)
-        | set(changes.loc[changes["symbol"].notna(), "symbol"].astype(str).str.upper().str.strip())
-    )
     market = Market(market_source)
     price_frames: list[pd.DataFrame] = []
     missing_price_symbols: list[str] = []
     for symbol in symbols:
-        frame = market.equity(symbol).ohlcv(start=start_date, end=end_date, interval="1D")
+        if symbol in saved_prices:
+            price_frames.append(saved_prices[symbol])
+            continue
+        try:
+            frame = market.equity(symbol).ohlcv(start=start_date, end=end_date, interval="1D")
+        except ValueError as error:
+            raise RuntimeError(f"Could not fetch {market_source} equity {symbol}: {error}") from error
         if frame is None or frame.empty:
             missing_price_symbols.append(symbol)
             continue
@@ -235,13 +263,23 @@ def download_vnstock_data(
         raise RuntimeError("The VNstock source returned no stock price rows; existing raw files were left untouched")
     raw_prices = pd.concat(price_frames, ignore_index=True)
 
-    raw_index = market.index("VN30").ohlcv(start=start_date, end=end_date, interval="1D")
+    try:
+        raw_index = market.index("VN30").ohlcv(start=start_date, end=end_date, interval="1D")
+    except ValueError as error:
+        raise RuntimeError(f"Could not fetch {market_source} index VN30: {error}") from error
     if raw_index is None or raw_index.empty:
         raise RuntimeError("The VNstock source returned no VN30 index rows; existing raw files were left untouched")
 
-    reference = Reference(shares_source)
-    snapshot_date = today
-    share_rows, missing_share_symbols = _fetch_share_rows(reference, symbols, snapshot_date, shares_source)
+    if keep_shares:
+        share_rows = shares_frame.to_dict("records")
+        missing_share_symbols = sorted(set(symbols) - set(shares_frame["symbol"].astype(str).str.upper().str.strip()))
+        shares_date = ",".join(sorted(pd.to_datetime(shares_frame["snapshot_date"], errors="raise").dt.date.astype(str).unique()))
+        recorded_shares_source = ",".join(sorted(shares_frame["source"].astype(str).unique()))
+    else:
+        reference = Reference(shares_source)
+        shares_date = today
+        recorded_shares_source = shares_source
+        share_rows, missing_share_symbols = _fetch_share_rows(reference, symbols, shares_date, shares_source)
 
     if not share_rows:
         raise RuntimeError(
@@ -250,9 +288,8 @@ def download_vnstock_data(
 
     _atomic_csv(raw_prices, raw_dir / "vn30_all_prices_raw.csv")
     _atomic_csv(raw_index, raw_dir / "vn30_index_raw.csv")
-    _atomic_csv(pd.DataFrame(share_rows), raw_dir / "vn30_outstanding_shares.csv")
-    if refresh_membership:
-        _atomic_csv(current_frame, current_path)
+    if not keep_shares:
+        _atomic_csv(pd.DataFrame(share_rows), raw_dir / "vn30_outstanding_shares.csv")
 
     manifest = {
         "schema_version": 1,
@@ -260,15 +297,17 @@ def download_vnstock_data(
         "price_start_date": start_date,
         "price_end_date": end_date,
         "market_source": market_source,
-        "shares_source": shares_source,
-        "membership_source": "ssi" if refresh_membership else "committed snapshot",
+        "saved_price_fallbacks": saved_price_metadata,
+        "shares_source": recorded_shares_source,
+        "membership_source": "local reviewed snapshot",
         "membership_snapshot_date": pd.to_datetime(current_frame["snapshot_date"]).max().date().isoformat(),
         "membership_reviewed_through": (
             pd.to_datetime(current_frame["membership_reviewed_through"]).max().date().isoformat()
             if "membership_reviewed_through" in current_frame.columns
             else None
         ),
-        "shares_snapshot_date": snapshot_date,
+        "shares_snapshot_date": shares_date,
+        "shares_snapshot_preserved": keep_shares,
         "symbols_requested": len(symbols),
         "symbols_without_price_rows": missing_price_symbols,
         "symbols_without_share_snapshot": missing_share_symbols,
@@ -283,8 +322,9 @@ def download_vnstock_data(
         "symbols_without_price_rows": missing_price_symbols,
         "symbols_without_share_snapshot": missing_share_symbols,
         "price_rows": len(raw_prices),
-        "snapshot_date": snapshot_date,
+        "snapshot_date": shares_date,
         "market_source": market_source,
-        "shares_source": shares_source,
+        "saved_price_fallbacks": saved_price_metadata,
+        "shares_source": recorded_shares_source,
         "manifest": str((raw_dir / "vn30_download_manifest.json").resolve()),
     }

@@ -9,7 +9,7 @@ import pandas as pd
 
 from src.backtest_engine import run_backtest
 from src.config import RISK_FREE_RATE
-from src.data_loader import PROJECT_ROOT, load_outstanding_shares, load_week1_outputs
+from src.data_loader import PROJECT_ROOT, load_research_shares, load_week1_outputs
 from src.metrics import (
     bootstrap_sharpe_ci,
     compute_drawdown_series,
@@ -44,8 +44,11 @@ def main() -> None:
     parser.add_argument("--periods-per-year", type=int, default=4)
     parser.add_argument("--bootstrap-samples", type=int, default=1000)
     parser.add_argument("--plot", action="store_true", help="Save evaluation charts")
+    parser.add_argument("--shares-mode", choices=["history", "snapshot"], default="history")
+    parser.add_argument("--shares-history", type=Path, help="Verified share-history CSV")
     args = parser.parse_args()
 
+    shares = load_research_shares(args.shares_mode, args.shares_history)
     results = pd.read_csv(args.results, index_col=0, parse_dates=True)
     weights_history = _read_weights(args.weights)
     drawdowns = results.apply(compute_drawdown_series)
@@ -83,7 +86,6 @@ def main() -> None:
     turnover.to_csv(args.output_dir / "turnover.csv", index_label="date")
 
     data = load_week1_outputs()
-    shares = load_outstanding_shares()
     dates = results.index
     sensitivity: dict[str, pd.Series] = {"confidence=0.5": results["black_litterman"]}
     summary_rows: list[dict[str, float]] = []

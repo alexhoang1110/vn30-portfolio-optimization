@@ -13,12 +13,15 @@ import pandas as pd
 from src.config import DEFAULT_FFILL_LIMIT
 
 
-def _normalise_dates(values: pd.Series) -> pd.Series:
-    dates = pd.to_datetime(values, errors="raise")
-    if isinstance(dates.dtype, pd.DatetimeTZDtype):
-        dates = dates.dt.tz_convert("Asia/Ho_Chi_Minh").dt.tz_localize(None)
-    # These inputs are daily bars; normalize provider timestamps such as 07:00
-    # to the trading calendar date so quarter endpoints cannot split one day.
+def normalise_trading_dates(values: pd.Series) -> pd.Series:
+    """Convert ISO timestamps to Vietnam trading dates, including mixed snapshots."""
+    # Older snapshots contain local timestamps without an offset. Treat those
+    # as Vietnam time, and convert offset-aware timestamps to Vietnam time.
+    aware = values.astype("string").str.strip().str.contains(r"(?:Z|[+-]\d{2}:?\d{2})$", na=False)
+    dates = pd.Series(pd.NaT, index=values.index, dtype="datetime64[ns]")
+    dates.loc[~aware] = pd.to_datetime(values.loc[~aware], format="mixed", errors="raise")
+    zoned = pd.to_datetime(values.loc[aware], format="mixed", errors="raise", utc=True)
+    dates.loc[aware] = zoned.dt.tz_convert("Asia/Ho_Chi_Minh").dt.tz_localize(None)
     return dates.dt.normalize()
 
 
@@ -46,7 +49,7 @@ def build_point_in_time_membership(
         )
 
     events = changes[["effective_date", "action", "symbol"]].copy()
-    events["effective_date"] = _normalise_dates(events["effective_date"])
+    events["effective_date"] = normalise_trading_dates(events["effective_date"])
     events["action"] = events["action"].astype(str).str.strip().str.upper()
     events["symbol"] = events["symbol"].astype(str).str.strip().str.upper()
     invalid_actions = set(events["action"]) - {"ADD", "REMOVE", "NO_CHANGE"}
@@ -100,7 +103,7 @@ def clean_price_history(raw_prices: pd.DataFrame, ffill_limit: int = DEFAULT_FFI
         raise ValueError("Raw price data are empty")
 
     frame = raw_prices[["time", "symbol", "close"]].copy()
-    frame["time"] = _normalise_dates(frame["time"])
+    frame["time"] = normalise_trading_dates(frame["time"])
     frame["symbol"] = frame["symbol"].astype(str).str.strip().str.upper()
     frame["close"] = pd.to_numeric(frame["close"], errors="raise")
     if frame.duplicated(["time", "symbol"]).any():
@@ -123,7 +126,7 @@ def clean_index_history(raw_index: pd.DataFrame, ffill_limit: int = DEFAULT_FFIL
         raise ValueError("Raw VN30 index data are empty")
 
     index = raw_index[["time", "close"]].copy()
-    index["time"] = _normalise_dates(index["time"])
+    index["time"] = normalise_trading_dates(index["time"])
     index["close"] = pd.to_numeric(index["close"], errors="raise")
     if index["time"].duplicated().any():
         raise ValueError("Raw VN30 index data contain duplicate dates")
@@ -158,11 +161,11 @@ def process_raw_data(
     if not {"snapshot_date", "symbol"}.issubset(current.columns):
         raise ValueError("Current members input must have snapshot_date and symbol columns")
     snapshot_date = current["snapshot_date"].max()
-    latest_price_date = _normalise_dates(raw_prices["time"]).max().normalize()
+    latest_price_date = normalise_trading_dates(raw_prices["time"]).max().normalize()
     if snapshot_date < latest_price_date:
         raise ValueError(
             f"Current-members snapshot ({snapshot_date.date()}) is older than raw prices "
-            f"({latest_price_date.date()}); refresh membership after reviewing intervening events."
+            f"({latest_price_date.date()}); update the local membership anchor after reviewing intervening events."
         )
     if "membership_reviewed_through" in current.columns:
         reviewed_through = pd.to_datetime(current["membership_reviewed_through"], errors="raise").max()

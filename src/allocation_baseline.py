@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 
@@ -69,4 +70,4 @@ def compute_market_caps_from_window(
     shares.index = shares.index.astype(str).str.upper()
     shares = pd.to_numeric(shares.reindex(symbols), errors="coerce")
     caps = latest_price_vnd.mul(shares).dropna()
-    return caps[caps > 0]
+    return caps[np.isfinite(caps) & (caps > 0)]

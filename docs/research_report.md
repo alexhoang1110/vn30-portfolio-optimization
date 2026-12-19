@@ -2,51 +2,50 @@
 
 ## Question and design
 
-This study compares four allocation methods on the saved VN30 history. The aim is to demonstrate a reproducible walk-forward research process and examine the trade-off between return, risk and concentration.
-
-Prices span January 2019 through July 1, 2026. The backtest uses a rolling two-year estimation window and quarterly dates from January 1, 2021 through July 1, 2026. There are 23 portfolio-value endpoints and 22 holding intervals. Estimation prices and index history exclude the rebalance date and later dates.
+This study compares equal-weight, market-cap, Markowitz and Black–Litterman portfolios on historical VN30 baskets. Prices span January 2019 through July 1, 2026. The walk-forward run spans January 1, 2021 through July 1, 2026, with 23 endpoints and 22 holding intervals. Estimation prices and index history exclude the rebalance date and later dates.
 
 ## Methods
 
-- Equal-weight assigns equal weights to available active constituents.
-- Market-cap weights use the last available pre-rebalance price and the frozen FHSC share snapshot.
-- Markowitz maximizes Sharpe using historical expected returns and Ledoit–Wolf covariance shrinkage.
-- Black–Litterman combines a market-implied prior with dampened 12-month momentum views on up to five stocks. View confidence is fixed at 50% in the main run.
-- When no expected asset return exceeds the risk-free rate, the optimizer uses a minimum-volatility portfolio for that rebalance. Black–Litterman used this fallback on January 1, 2023.
-- The annual risk-free rate is 3.5%. Transaction costs use a 0.2% brokerage fee on buys and sells plus a 0.1% sell tax. The first allocation is free. Costs compare target weights and do not account for weight drift.
+- Each rebalance uses a common eligible subset of the historical basket. Stocks need at least 126 observations in the preceding two years, a sufficiently recent price and a positive share estimate available before the rebalance. The optimizers use a common complete price sample. The processed panel permits forward filling up to five rows.
+- Share counts are inferred from FHSC quarterly `market_cap / pb / book_value_per_share`. The promoted history uses report-end as a proxy for the effective date and a 60-day publication lag when actual filing dates are missing. The selector requires both dates to precede the rebalance. These are estimated dates and counts, so the run cannot be considered fully point-in-time verified.
+- Market-cap weights use the last available pre-rebalance price and the selected share estimate. Equal-weight assigns equal weights to the common eligible universe.
+- Markowitz maximizes Sharpe using historical expected returns and Ledoit–Wolf covariance shrinkage. Black–Litterman uses the market-implied prior and dampened 12-month momentum views on up to five stocks, with 50% confidence in the main run. Minimum volatility is used if no forecast exceeds the risk-free rate.
+- The annual risk-free rate is 3.5%. Costs use a 0.2% brokerage fee on buys and sells plus a 0.1% sell tax. Initial allocation is free. Costs compare target weights without intervening drift.
 
 ## Results
 
 | Strategy | CAGR | Volatility | Sharpe | Max drawdown | Mean HHI |
 |---|---:|---:|---:|---:|---:|
-| Equal-weight | 12.22% | 18.72% | 0.524 | -28.59% | 0.033 |
-| Market-cap | 12.07% | 21.10% | 0.479 | -30.76% | 0.061 |
-| Markowitz | 11.16% | 48.40% | 0.380 | -69.56% | 0.500 |
-| Black–Litterman | 24.68% | 39.41% | 0.646 | -30.81% | 0.269 |
+| Equal-weight | 12.28% | 18.73% | 0.527 | -28.59% | 0.033 |
+| Market-cap | 8.43% | 17.97% | 0.344 | -29.52% | 0.054 |
+| Markowitz | 11.30% | 48.41% | 0.382 | -69.41% | 0.501 |
+| Black–Litterman | 16.22% | 29.63% | 0.524 | -26.96% | 0.175 |
 
-Black–Litterman had the highest CAGR in this simulation, with more volatility and concentration than equal-weight. Markowitz showed substantial concentration and the largest endpoint drawdown. The Black–Litterman bootstrap Sharpe interval is approximately -0.179 to 1.434. The bootstrap resamples the observed period returns and does not establish a persistent advantage.
+Black–Litterman achieved the highest CAGR in this run. Equal-weight had a slightly higher Sharpe and substantially lower volatility and concentration. Markowitz had the largest endpoint drawdown and highest average concentration. Market-cap had the lowest volatility and CAGR. Mean target-weight turnover was 37.83% for Black–Litterman, 39.08% for Markowitz, 7.07% for market-cap and 2.06% for equal-weight.
+
+The Black–Litterman bootstrap Sharpe interval was approximately -0.407 to 1.265. Equal-weight's interval was -0.304 to 1.455. Both are wide and include zero. These resampled quarterly results do not establish a persistent advantage.
 
 | Black–Litterman confidence | CAGR | Volatility | Sharpe |
 |---|---:|---:|---:|
-| 30% | 25.91% | 34.20% | 0.736 |
-| 50% | 24.68% | 39.41% | 0.646 |
-| 70% | 27.32% | 44.67% | 0.654 |
+| 30% | 13.46% | 24.96% | 0.483 |
+| 50% | 16.22% | 29.63% | 0.524 |
+| 70% | 18.81% | 34.93% | 0.546 |
 
-The confidence comparison uses the same historical period. It is a sensitivity analysis and does not provide an independent holdout.
+Higher confidence increased both CAGR and volatility over this sample. The sensitivity comparison uses the same historical period and provides no independent holdout.
 
-## Limitations
+## Data assumptions and limitations
 
-- The December 2026 share snapshot is applied to earlier dates. Market-cap weights and the Black–Litterman prior can therefore contain information unavailable at the time.
-- Membership changes were reconstructed from a saved anchor and event list. Some earlier events lack verification against original HOSE decisions.
-- Returns use available closing prices at interval endpoints. The adjustment basis for dividends and corporate actions has not been independently verified. A missing endpoint return is treated as zero for that holding.
-- Drawdowns are measured at quarterly endpoints and can miss losses within a quarter. The cost model uses target weights without intervening drift.
-- The sample has few quarterly intervals. Several confidence settings were examined, so the ranking is sensitive to the chosen period and settings.
-- The original download manifest is absent. The documented price and index sources are KBS and VCI via vnstock. The share file identifies FHSC and its snapshot date.
+- The promoted history contains 1,227 estimated observations for 42 symbols. The quarterly coverage panel has one missing record for ROS on January 1, 2021. Saved ROS prices cover June–August 2022, after its recorded removal, so it is excluded from the investable universe. CII was removed in August 2019 and is absent from the study baskets.
+- The latest FHSC ratio/listing checks for VRE, KDC, EIB, CTD, MWG, PNJ, DPM and DGC round to 0.0% difference despite positive treasury shares. These checks use 2026-Q3 observations outside the study window and share a provider. MSN, SBT and SHB differ by about +5.11%, +2.31% and +0.40%. Historical counts remain unverified.
+- Share changes can appear near ex-rights dates. MBB's 2021-Q3 estimate rose about 35%, consistent with the July stock dividend. NVL's June 2021 ex-date was followed by estimated changes of +9.68% in Q2 and +36.23% in Q3. The precise issuance timing cannot be established from the ratio data. See the [MB annual report](https://webcdn.mbbank.com.vn/public/media/f90b3db9-8bdd-43f0-a159-953a42807852.pdf#page=49) and [Novaland announcement](https://www.novaland.com.vn/nvl-phat-hanh-co-phieu-thuong-va-chia-co-tuc-bang-co-phieu-voi-tong-ty-le-thuc-hien-du-kien-toi-da-len-den-60).
+- A fixed lag can precede a late filing, and revised provider data may contain later information. Both can introduce look-ahead bias. Actual filings and corporate-action dates are needed to verify the history.
+- Membership was reconstructed from a saved anchor and event list. Some older events still need verification against original HOSE decisions. Price adjustment and corporate-action consistency remain unverified. The [download manifest](../data/raw/vn30_download_manifest.json) records DNSE prices and a saved ROS fallback.
+- Drawdowns are measured at quarterly endpoints and can miss intraperiod losses. The small sample and target-weight cost model limit interpretation.
 
 ## Conclusion
 
-The pipeline reproduces the saved historical study offline and compares the strategies under common assumptions. Black–Litterman performed best by CAGR in this run, while equal-weight had lower volatility and concentration. The results illustrate the effect of model inputs and portfolio concentration. Historical share counts and further membership and price verification would strengthen the comparison.
+Black–Litterman led by CAGR under the stated assumptions. Equal-weight offered similar Sharpe with lower volatility and concentration. The results are sensitive to estimated share history and model settings. Verify filings, membership and price adjustments before drawing stronger conclusions.
 
 ## Outputs
 
-See [metrics](../data/processed/metrics_summary.csv), [backtest values](../data/processed/backtest_results.csv), [weights](../data/processed/allocation_weights.csv), [turnover](../data/processed/turnover.csv), [sensitivity](../data/processed/confidence_sensitivity_summary.csv) and [charts](../outputs/).
+See [metrics](../data/processed/metrics_summary.csv), [backtest values](../data/processed/backtest_results.csv), [weights](../data/processed/allocation_weights.csv), [coverage](../data/processed/universe_coverage.csv), [share coverage](../data/processed/vn30_shares_by_rebalance.csv), [turnover](../data/processed/turnover.csv), [sensitivity](../data/processed/confidence_sensitivity_summary.csv) and [charts](../outputs/).

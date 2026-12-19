@@ -25,9 +25,9 @@ jobs:
       - name: Run offline sanity checks
         run: python -m unittest discover -s tests -v
 
-      - name: Check versioned share snapshot and provenance
+      - name: Check versioned inputs and provenance
         run: |
-          for path in data/raw/vn30_outstanding_shares.csv data/raw/vn30_download_manifest.json; do
+          for path in data/raw/vn30_outstanding_shares_history.csv data/raw/vn30_download_manifest.json; do
             if [ ! -s "$path" ]; then
               echo "::error::Missing $path. Download and review snapshots locally before dispatching this workflow."
               exit 1
@@ -36,6 +36,9 @@ jobs:
 
       - name: Process frozen raw data offline
         run: python -m scripts.build_data
+
+      - name: Build point-in-time share coverage report
+        run: python -m scripts.build_shares_history
 
       - name: Run backtest
         run: python -m scripts.run_backtest

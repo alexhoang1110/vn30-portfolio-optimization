@@ -9,17 +9,19 @@ import pandas as pd
 
 from src.allocation_baseline import get_symbols_at_latest_period
 from src.backtest_engine import compute_weights_at_date
-from src.data_loader import PROJECT_ROOT, load_outstanding_shares, load_week1_outputs
+from src.data_loader import PROJECT_ROOT, load_research_shares, load_week1_outputs
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "data" / "processed" / "baseline_allocation_weights.csv")
     parser.add_argument("--plot", action="store_true", help="Save an allocation chart")
+    parser.add_argument("--shares-mode", choices=["history", "snapshot"], default="history")
+    parser.add_argument("--shares-history", type=Path, help="Verified share-history CSV")
     args = parser.parse_args()
 
     data = load_week1_outputs()
-    shares = load_outstanding_shares()
+    shares = load_research_shares(args.shares_mode, args.shares_history)
     _, latest_date = get_symbols_at_latest_period(data["pit_membership"])
     weights = compute_weights_at_date(
         latest_date,

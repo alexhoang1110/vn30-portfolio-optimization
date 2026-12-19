@@ -15,6 +15,7 @@ from src.allocation_baseline import (
     get_symbols_at_period,
 )
 from src.config import RISK_FREE_RATE, TRADING_DAYS_PER_YEAR
+from src.shares_history import shares_for_rebalance
 
 
 def quarterly_rebalance_schedule(start_date: str | pd.Timestamp, end_date: str | pd.Timestamp) -> pd.DatetimeIndex:
@@ -43,7 +44,45 @@ def _prices_before(
     date = pd.Timestamp(rebalance_date)
     start = date - pd.DateOffset(years=window_years)
     mask = (prices_pivot.index >= start) & (prices_pivot.index < date)
-    return prices_pivot.loc[mask, symbols]
+    history = prices_pivot.loc[mask].reindex(columns=symbols)
+    return history.where(np.isfinite(history) & (history > 0))
+
+
+def assess_price_history(history: pd.DataFrame, min_observations: int) -> pd.DataFrame:
+    """Assess eligibility using only pre-rebalance prices in the estimation window."""
+    rows = []
+    for symbol in history.columns:
+        prices = history[symbol].where(lambda values: np.isfinite(values) & (values > 0))
+        valid = prices.dropna()
+        recent = not prices.empty and pd.notna(prices.ffill(limit=5).iloc[-1])
+        if valid.empty:
+            reason = "no_price_history"
+        elif not recent:
+            reason = "stale_price"
+        elif len(valid) < min_observations:
+            reason = "insufficient_history"
+        else:
+            reason = "price_eligible"
+        rows.append({"symbol": symbol, "observations": len(valid),
+                     "last_price_date": valid.index[-1] if not valid.empty else pd.NaT,
+                     "price_status": reason})
+    return pd.DataFrame(rows, columns=["symbol", "observations", "last_price_date", "price_status"]).set_index("symbol")
+
+
+def audit_universe(
+    date: pd.Timestamp, prices: pd.DataFrame, membership: dict[pd.Timestamp, list[str]],
+    shares: pd.Series | pd.DataFrame, min_observations: int = 126,
+) -> pd.DataFrame:
+    """Describe each historical member's eligibility without consulting future prices."""
+    symbols = get_symbols_at_period(membership, date) or []
+    history = _prices_before(date, prices, symbols, window_years=2)
+    audit = assess_price_history(history, min_observations)
+    share_values = pd.to_numeric(shares_for_rebalance(shares, date).reindex(audit.index), errors="coerce")
+    audit["eligibility"] = audit["price_status"]
+    valid_shares = np.isfinite(share_values) & (share_values > 0)
+    audit.loc[(audit["price_status"] == "price_eligible") & ~valid_shares, "eligibility"] = "missing_shares"
+    audit["date"] = date
+    return audit.reset_index()
 
 
 def get_estimation_data(
@@ -58,7 +97,8 @@ def get_estimation_data(
     if not active_symbols:
         return None, []
     history = _prices_before(rebalance_date, prices_pivot, active_symbols, window_years)
-    estimation_symbols = [symbol for symbol in active_symbols if history[symbol].notna().sum() >= min_estimation_days]
+    assessment = assess_price_history(history, min_estimation_days)
+    estimation_symbols = assessment.index[assessment["price_status"].eq("price_eligible")].tolist()
     if not estimation_symbols:
         return None, []
     estimation_prices = history[estimation_symbols].dropna(how="any")
@@ -107,7 +147,7 @@ def compute_weights_at_date(
     rebalance_date: pd.Timestamp,
     prices_pivot: pd.DataFrame,
     pit_membership: dict[pd.Timestamp, list[str]],
-    outstanding_shares: pd.Series,
+    outstanding_shares: pd.Series | pd.DataFrame,
     vn30_index: pd.Series,
     min_eligible: int = 5,
     fixed_confidence: float = 0.5,
@@ -117,9 +157,8 @@ def compute_weights_at_date(
 ) -> dict[str, pd.Series] | None:
     """Build active-universe benchmarks and estimation-universe optimizers.
 
-    Equal and market-cap benchmarks use all active constituents with available
-    prices/shares. Optimizers use their own minimum estimation sample; only
-    Black-Litterman's momentum views use the separate 253-observation rule.
+    All strategies use the same active, price-eligible universe with positive
+    shares known at the rebalance cutoff. Momentum uses a separate lookback rule.
     """
     date = pd.Timestamp(rebalance_date)
     active_symbols = get_symbols_at_period(pit_membership, date)
@@ -129,17 +168,6 @@ def compute_weights_at_date(
     active_history = _prices_before(date, prices_pivot, active_symbols, window_years=2)
     if active_history.empty:
         return None
-    latest_prices = active_history.ffill(limit=5).iloc[-1]
-    benchmark_symbols = latest_prices.dropna().index.astype(str).tolist()
-    if not benchmark_symbols:
-        return None
-
-    equal_weights = compute_equal_weights(benchmark_symbols)
-    market_caps = compute_market_caps_from_window(benchmark_symbols, active_history, outstanding_shares)
-    if market_caps.empty or market_caps.sum() <= 0:
-        return None
-    market_cap_weights = market_caps / market_caps.sum()
-
     model_prices, model_symbols = get_estimation_data(
         date,
         prices_pivot,
@@ -150,11 +178,14 @@ def compute_weights_at_date(
     if model_prices is None or len(model_symbols) < min_eligible:
         return None
 
-    model_caps = compute_market_caps_from_window(model_symbols, model_prices, outstanding_shares)
+    current_shares = shares_for_rebalance(outstanding_shares, date)
+    model_caps = compute_market_caps_from_window(model_symbols, model_prices, current_shares)
     model_symbols = model_caps.index.tolist()
     if len(model_symbols) < min_eligible:
         return None
     model_prices = model_prices[model_symbols]
+    equal_weights = compute_equal_weights(model_symbols)
+    market_cap_weights = model_caps / model_caps.sum()
     covariance = CovarianceShrinkage(model_prices).ledoit_wolf()
     expected = expected_returns.mean_historical_return(model_prices)
 
@@ -224,11 +255,12 @@ def run_backtest(
     rebalance_dates: list[pd.Timestamp] | pd.DatetimeIndex,
     prices_pivot: pd.DataFrame,
     pit_membership: dict[pd.Timestamp, list[str]],
-    outstanding_shares: pd.Series,
+    outstanding_shares: pd.Series | pd.DataFrame,
     vn30_index: pd.Series,
     fixed_confidence: float = 0.5,
     return_weights_history: bool = False,
     risk_free_rate: float = RISK_FREE_RATE,
+    universe_audit: list[pd.DataFrame] | None = None,
 ) -> pd.DataFrame | tuple[pd.DataFrame, dict[str, dict[pd.Timestamp, pd.Series]]]:
     """Run quarterly endpoint returns from one rebalance date to the next.
 
@@ -246,6 +278,7 @@ def run_backtest(
     previous_weights: dict[str, pd.Series | None] = {strategy: None for strategy in strategies}
 
     for current_date, next_date in zip(dates[:-1], dates[1:]):
+        audit = audit_universe(current_date, prices_pivot, pit_membership, outstanding_shares) if universe_audit is not None else None
         weights_today = compute_weights_at_date(
             current_date,
             prices_pivot,
@@ -256,18 +289,40 @@ def run_backtest(
             risk_free_rate=risk_free_rate,
         )
         if weights_today is None:
+            if isinstance(outstanding_shares, pd.DataFrame):
+                raise ValueError(
+                    f"Insufficient point-in-time inputs at {current_date.date()}; "
+                    "check share-history coverage and price history before running the backtest."
+                )
+            if audit is not None:
+                universe_audit.append(audit.assign(selected=False, rebalance_status="skipped_insufficient_inputs"))
             print(f"Skipping {current_date.date()}: insufficient data for optimizer universe")
             continue
 
         period_prices = prices_pivot.loc[(prices_pivot.index >= current_date) & (prices_pivot.index <= next_date)]
         if period_prices.empty:
+            if audit is not None:
+                universe_audit.append(audit.assign(selected=False, rebalance_status="skipped_no_period_prices"))
             print(f"Skipping {current_date.date()}: no realized prices before {next_date.date()}")
             continue
         period_returns = period_prices.iloc[-1].div(period_prices.iloc[0]).sub(1)
+        period_returns = period_returns.where((period_prices.iloc[0] > 0) & (period_prices.iloc[-1] > 0))
+        period_returns = period_returns.replace([np.inf, -np.inf], np.nan)
+        if audit is not None:
+            selected = set().union(*(set(weights.index) for weights in weights_today.values()))
+            universe_audit.append(audit.assign(selected=audit["symbol"].isin(selected), rebalance_status="allocated"))
 
         for strategy, weights in weights_today.items():
             weights_history[strategy][current_date] = weights
-            gross_return = float((weights * period_returns.reindex(weights.index).fillna(0)).sum())
+            held = weights[weights.abs() > 1e-10]
+            held_returns = period_returns.reindex(held.index)
+            if held_returns.isna().any():
+                missing = held_returns.index[held_returns.isna()].tolist()
+                raise ValueError(
+                    f"Missing holding-period prices for {strategy} from {current_date.date()} "
+                    f"to {next_date.date()}: {missing}. Resolve the prices or define an explicit exit policy."
+                )
+            gross_return = float((held * held_returns).sum())
             cost = compute_transaction_cost(previous_weights[strategy], weights)
             portfolio_values[strategy].append(portfolio_values[strategy][-1] * (1 + gross_return) * (1 - cost))
             previous_weights[strategy] = weights

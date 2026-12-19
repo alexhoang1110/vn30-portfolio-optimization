@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "downloaded_at": "2026-12-18T23:14:40+07:00",
+  "price_start_date": "2019-01-01",
+  "price_end_date": "2026-07-01",
+  "market_source": "dnse",
+  "saved_price_fallbacks": {
+    "ROS": {
+      "source": "previous raw snapshot",
+      "rows": 34,
+      "first_date": "2022-06-10",
+      "last_date": "2022-08-08"
+    }
+  },
+  "shares_source": "fhsc",
+  "membership_source": "local reviewed snapshot",
+  "membership_snapshot_date": "2026-07-01",
+  "membership_reviewed_through": "2026-07-01",
+  "shares_snapshot_date": "2026-12-16",
+  "shares_snapshot_preserved": true,
+  "symbols_requested": 51,
+  "symbols_without_price_rows": [],
+  "symbols_without_share_snapshot": [],
+  "price_rows": 91286,
+  "index_rows": 1502,
+  "share_rows": 51
+}

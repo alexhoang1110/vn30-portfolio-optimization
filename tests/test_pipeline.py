@@ -11,12 +11,19 @@ import pandas as pd
 
 from src.allocation_baseline import compute_equal_weights
 from src.backtest_engine import (
+    audit_universe,
     compute_momentum_views,
     compute_transaction_cost,
     get_estimation_data,
     quarterly_rebalance_schedule,
+    run_backtest,
 )
-from src.data_pipeline import build_point_in_time_membership, clean_price_history, process_raw_data
+from src.data_pipeline import (
+    build_point_in_time_membership,
+    clean_price_history,
+    normalise_trading_dates,
+    process_raw_data,
+)
 from src.data_loader import download_vnstock_data
 from src.metrics import (
     bootstrap_sharpe_ci,
@@ -29,6 +36,18 @@ from src.metrics import (
 
 
 class DataPipelineTests(unittest.TestCase):
+    def test_daily_dates_support_mixed_local_and_offset_timestamps(self) -> None:
+        values = pd.Series([
+            "2022-06-10 07:00:00+07:00",
+            "2022-06-10 23:30:00",
+            "2022-06-10 18:30:00+00:00",
+            "2022-06-12",
+        ])
+        self.assertEqual(
+            normalise_trading_dates(values).tolist(),
+            list(pd.to_datetime(["2022-06-10", "2022-06-10", "2022-06-11", "2022-06-12"])),
+        )
+
     def test_membership_reverses_events_from_current_anchor(self) -> None:
         changes = pd.DataFrame(
             [
@@ -124,16 +143,53 @@ class DataPipelineTests(unittest.TestCase):
             for date, symbols in committed_membership.items():
                 self.assertEqual(set(generated_membership[date]), set(symbols), date)
 
-    def test_membership_refresh_rejects_a_future_review_date_before_downloading(self) -> None:
-        current_date = pd.Timestamp.now(tz="Asia/Ho_Chi_Minh").normalize()
-        future_date = (current_date + pd.Timedelta(days=1)).date().isoformat()
+    def test_latest_download_requires_a_manually_reviewed_anchor(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
-            with self.assertRaisesRegex(ValueError, "future review dates are not valid"):
-                download_vnstock_data(
-                    raw_dir=Path(temp_dir),
-                    refresh_membership=True,
-                    membership_reviewed_through=future_date,
-                )
+            raw_dir = Path(temp_dir)
+            pd.DataFrame([
+                {"snapshot_date": "2020-01-01", "membership_reviewed_through": "2020-01-01", "symbol": "AAA"}
+            ]).to_csv(raw_dir / "vn30_current_members.csv", index=False)
+            with patch.dict("sys.modules", {"vnstock": ModuleType("vnstock")}):
+                with self.assertRaisesRegex(ValueError, "Update the local VN30 members"):
+                    download_vnstock_data(raw_dir=raw_dir, update_latest=True)
+
+    def test_download_identifies_rejected_symbol_and_ignores_no_change_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            raw_dir = Path(temp_dir)
+            pd.DataFrame([
+                {"snapshot_date": "2024-01-01", "membership_reviewed_through": "2024-01-01", "symbol": "AAA"}
+            ]).to_csv(raw_dir / "vn30_current_members.csv", index=False)
+            pd.DataFrame([
+                {"effective_date": "2023-01-01", "action": "NO_CHANGE", "symbol": "BAD"},
+                {"effective_date": "2023-01-01", "action": "REMOVE", "symbol": "BBB"},
+            ]).to_csv(raw_dir / "vn30_membership_changes.csv", index=False)
+            requested = []
+
+            class FakeInstrument:
+                def __init__(self, symbol: str) -> None:
+                    self.symbol = symbol
+
+                def ohlcv(self, **kwargs: object) -> pd.DataFrame:
+                    if self.symbol == "BBB":
+                        raise ValueError("invalid symbol")
+                    return pd.DataFrame({"time": ["2023-01-01"], "close": [10]})
+
+            class FakeMarket:
+                def __init__(self, source: str) -> None:
+                    pass
+
+                def equity(self, symbol: str) -> FakeInstrument:
+                    requested.append(symbol)
+                    return FakeInstrument(symbol)
+
+            fake_vnstock = ModuleType("vnstock")
+            fake_vnstock.Market = FakeMarket
+            fake_vnstock.Reference = object
+            with patch.dict("sys.modules", {"vnstock": fake_vnstock}):
+                with self.assertRaisesRegex(RuntimeError, "dnse equity BBB: invalid symbol"):
+                    download_vnstock_data(raw_dir=raw_dir)
+            self.assertEqual(requested, ["AAA", "BBB"])
+            self.assertFalse((raw_dir / "vn30_all_prices_raw.csv").exists())
 
     def test_mocked_download_writes_inputs_and_provenance_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -151,6 +207,9 @@ class DataPipelineTests(unittest.TestCase):
                 ]
             ).to_csv(raw_dir / "vn30_membership_changes.csv", index=False)
             price_calls: list[dict[str, object]] = []
+            market_sources: list[str] = []
+            reference_sources: list[str] = []
+            equity_calls: list[str] = []
 
             class FakeInstrument:
                 def ohlcv(self, start: str, end: str, interval: str) -> pd.DataFrame:
@@ -160,8 +219,10 @@ class DataPipelineTests(unittest.TestCase):
             class FakeMarket:
                 def __init__(self, source: str) -> None:
                     self.source = source
+                    market_sources.append(source)
 
                 def equity(self, symbol: str) -> FakeInstrument:
+                    equity_calls.append(symbol)
                     return FakeInstrument()
 
                 def index(self, symbol: str) -> FakeInstrument:
@@ -174,6 +235,7 @@ class DataPipelineTests(unittest.TestCase):
             class FakeReference:
                 def __init__(self, source: str) -> None:
                     self.source = source
+                    reference_sources.append(source)
 
                 def company(self, symbol: str) -> FakeCompany:
                     return FakeCompany()
@@ -186,7 +248,10 @@ class DataPipelineTests(unittest.TestCase):
 
             manifest = json.loads((raw_dir / "vn30_download_manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(summary["symbols_requested"], 3)
-            self.assertEqual(manifest["market_source"], "ssi")
+            self.assertEqual(manifest["market_source"], "dnse")
+            self.assertEqual(manifest["membership_source"], "local reviewed snapshot")
+            self.assertEqual(market_sources, ["dnse"])
+            self.assertEqual(reference_sources, ["fhsc"])
             self.assertEqual(manifest["shares_source"], "fhsc")
             self.assertEqual(manifest["membership_snapshot_date"], "2024-01-01")
             self.assertEqual(manifest["price_end_date"], "2024-01-01")
@@ -196,8 +261,59 @@ class DataPipelineTests(unittest.TestCase):
             self.assertEqual(len(price_calls), 4)
             self.assertTrue(all(call["end"] == "2024-01-01" for call in price_calls))
 
+            shares_path = raw_dir / "vn30_outstanding_shares.csv"
+            members_path = raw_dir / "vn30_current_members.csv"
+            saved_shares = shares_path.read_bytes()
+            saved_members = members_path.read_bytes()
+            with patch.dict("sys.modules", {"vnstock": fake_vnstock}):
+                preserved = download_vnstock_data(raw_dir=raw_dir, keep_shares=True)
+            manifest = json.loads((raw_dir / "vn30_download_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(reference_sources, ["fhsc"])
+            self.assertEqual(shares_path.read_bytes(), saved_shares)
+            self.assertEqual(members_path.read_bytes(), saved_members)
+            self.assertTrue(manifest["shares_snapshot_preserved"])
+            self.assertEqual(manifest["shares_source"], "fhsc")
+            self.assertEqual(preserved["snapshot_date"], manifest["shares_snapshot_date"])
+
+            equity_calls.clear()
+            with patch.dict("sys.modules", {"vnstock": fake_vnstock}):
+                fallback = download_vnstock_data(raw_dir=raw_dir, keep_shares=True, use_saved_prices_for=["CCC"])
+            manifest = json.loads((raw_dir / "vn30_download_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(equity_calls, ["AAA", "BBB"])
+            self.assertEqual(manifest["saved_price_fallbacks"]["CCC"]["rows"], 1)
+            self.assertEqual(fallback["saved_price_fallbacks"], manifest["saved_price_fallbacks"])
+
 
 class PortfolioSanityTests(unittest.TestCase):
+    def test_universe_audit_uses_only_prices_before_rebalance(self) -> None:
+        dates = pd.date_range("2020-01-01", periods=8, freq="B")
+        prices = pd.DataFrame({
+            "AAA": [10.0] * 8,
+            "ROS": [float("nan")] * 7 + [20.0],
+            "STALE": [10.0] + [float("nan")] * 7,
+            "NOSHARES": [10.0] * 8,
+        }, index=dates)
+        members = {dates[0]: ["AAA", "ROS", "STALE", "NOSHARES", "ABSENT"]}
+        shares = pd.Series({"AAA": 10, "ROS": 10, "STALE": 10, "ABSENT": 10})
+        audit = audit_universe(dates[-1], prices, members, shares, min_observations=3).set_index("symbol")
+        self.assertEqual(audit.loc["AAA", "eligibility"], "price_eligible")
+        self.assertEqual(audit.loc["ROS", "eligibility"], "no_price_history")
+        self.assertEqual(audit.loc["STALE", "eligibility"], "stale_price")
+        self.assertEqual(audit.loc["NOSHARES", "eligibility"], "missing_shares")
+        self.assertEqual(audit.loc["ABSENT", "eligibility"], "no_price_history")
+        _, symbols = get_estimation_data(dates[-1], prices, members, min_estimation_days=3)
+        self.assertNotIn("ROS", symbols)
+        self.assertNotIn("STALE", symbols)
+
+    def test_backtest_rejects_missing_held_returns(self) -> None:
+        dates = pd.date_range("2020-01-01", periods=3, freq="B")
+        prices = pd.DataFrame({"AAA": [10.0, 11.0, float("nan")]}, index=dates)
+        weights = {name: pd.Series({"AAA": 1.0}) for name in
+                   ("equal", "market_cap", "markowitz", "black_litterman")}
+        with patch("src.backtest_engine.compute_weights_at_date", return_value=weights):
+            with self.assertRaisesRegex(ValueError, "Missing holding-period prices.*AAA"):
+                run_backtest([dates[0], dates[-1]], prices, {dates[0]: ["AAA"]}, pd.Series({"AAA": 1}), prices["AAA"])
+
     def test_quarterly_schedule_includes_final_partial_period_endpoint(self) -> None:
         dates = quarterly_rebalance_schedule("2021-01-01", "2021-11-15 07:00:00")
         self.assertEqual(

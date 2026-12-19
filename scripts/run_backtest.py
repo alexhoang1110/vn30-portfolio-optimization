@@ -9,7 +9,7 @@ import pandas as pd
 
 from src.backtest_engine import quarterly_rebalance_schedule, run_backtest
 from src.config import RISK_FREE_RATE
-from src.data_loader import PROJECT_ROOT, load_outstanding_shares, load_week1_outputs
+from src.data_loader import PROJECT_ROOT, load_research_shares, load_week1_outputs
 
 
 def main() -> None:
@@ -18,16 +18,20 @@ def main() -> None:
     parser.add_argument("--end-date", help="Defaults to the final processed price date")
     parser.add_argument("--confidence", type=float, default=0.5)
     parser.add_argument("--risk-free-rate", type=float, default=RISK_FREE_RATE)
+    parser.add_argument("--shares-mode", choices=["history", "snapshot"], default="history")
+    parser.add_argument("--shares-history", type=Path, help="Verified share-history CSV")
     parser.add_argument("--results", type=Path, default=PROJECT_ROOT / "data" / "processed" / "backtest_results.csv")
     parser.add_argument("--weights", type=Path, default=PROJECT_ROOT / "data" / "processed" / "allocation_weights.csv")
+    parser.add_argument("--universe-audit", type=Path, default=PROJECT_ROOT / "data" / "processed" / "universe_coverage.csv")
     args = parser.parse_args()
 
     data = load_week1_outputs()
-    shares = load_outstanding_shares()
+    shares = load_research_shares(args.shares_mode, args.shares_history)
     prices = data["prices_pivot"]
     end_date = pd.Timestamp(args.end_date) if args.end_date else prices.index.max()
     dates = quarterly_rebalance_schedule(args.start_date, end_date)
 
+    audit: list[pd.DataFrame] = []
     results, history = run_backtest(
         dates,
         prices,
@@ -37,6 +41,7 @@ def main() -> None:
         fixed_confidence=args.confidence,
         return_weights_history=True,
         risk_free_rate=args.risk_free_rate,
+        universe_audit=audit,
     )
     args.results.parent.mkdir(parents=True, exist_ok=True)
     args.weights.parent.mkdir(parents=True, exist_ok=True)
@@ -49,8 +54,13 @@ def main() -> None:
         for symbol, weight in weights.items()
     ]
     pd.DataFrame(rows, columns=["date", "strategy", "symbol", "weight"]).to_csv(args.weights, index=False)
+    args.universe_audit.parent.mkdir(parents=True, exist_ok=True)
+    if audit:
+        pd.concat(audit, ignore_index=True).to_csv(args.universe_audit, index=False)
     print(f"Saved backtest values to {args.results}")
     print(f"Saved {len(rows)} weight rows to {args.weights}")
+    if audit:
+        print(f"Saved universe coverage to {args.universe_audit}")
 
 
 if __name__ == "__main__":

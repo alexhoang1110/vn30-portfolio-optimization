@@ -19,30 +19,36 @@ def main() -> None:
         help="Fetch only the FHSC outstanding-share snapshot; preserve existing raw market data",
     )
     parser.add_argument(
-        "--refresh-membership",
         "--update-latest",
-        dest="refresh_membership",
         action="store_true",
-        help="Fetch current SSI VN30 members and download through today; review events first",
+        help="Download through today using the manually reviewed local membership anchor",
     )
-    parser.add_argument("--membership-reviewed-through", help="Date you verified membership-change events through")
+    parser.add_argument("--keep-shares", action="store_true", help="Preserve the saved share snapshot during download")
+    parser.add_argument(
+        "--use-saved-prices-for", nargs="+", metavar="SYMBOL", default=[],
+        help="Use existing raw prices for these symbols instead of requesting them from the market source",
+    )
     parser.add_argument("--start-date", default="2019-01-01")
     parser.add_argument(
         "--end-date",
-        help="Download end date; defaults to the saved anchor or today when membership is refreshed",
+        help="Download end date; defaults to the local membership snapshot date",
     )
-    parser.add_argument("--market-source", default="ssi")
+    parser.add_argument("--market-source", default="dnse")
     parser.add_argument("--shares-source", default="fhsc")
     parser.add_argument("--raw-dir", type=Path, default=PROJECT_ROOT / "data" / "raw")
     parser.add_argument("--processed-dir", type=Path, default=PROJECT_ROOT / "data" / "processed")
     args = parser.parse_args()
 
-    if args.refresh_membership and not args.download:
-        parser.error("--refresh-membership/--update-latest requires --download")
+    if args.update_latest and not args.download:
+        parser.error("--update-latest requires --download")
+    if args.update_latest and args.end_date:
+        parser.error("Choose either --update-latest or --end-date")
+    if args.keep_shares and not args.download:
+        parser.error("--keep-shares requires --download")
+    if args.use_saved_prices_for and not args.download:
+        parser.error("--use-saved-prices-for requires --download")
     if args.download and args.download_shares_only:
         parser.error("Choose either --download or --download-shares-only")
-    if args.download_shares_only and args.refresh_membership:
-        parser.error("--refresh-membership cannot be combined with --download-shares-only")
     if args.download:
         downloaded = download_vnstock_data(
             raw_dir=args.raw_dir,
@@ -50,8 +56,9 @@ def main() -> None:
             end_date=args.end_date,
             market_source=args.market_source,
             shares_source=args.shares_source,
-            refresh_membership=args.refresh_membership,
-            membership_reviewed_through=args.membership_reviewed_through,
+            update_latest=args.update_latest,
+            keep_shares=args.keep_shares,
+            use_saved_prices_for=args.use_saved_prices_for,
         )
         print("Download summary:")
         print(json.dumps(downloaded, indent=2, default=str))

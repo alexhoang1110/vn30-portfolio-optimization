@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from src.attribution import read_weight_history
 from src.backtest_engine import run_backtest
 from src.config import RISK_FREE_RATE
 from src.data_loader import PROJECT_ROOT, load_research_shares, load_week1_outputs
@@ -19,20 +20,6 @@ from src.metrics import (
     compute_turnover_series,
     drawdown_summary,
 )
-
-
-def _read_weights(path: Path) -> dict[str, dict[pd.Timestamp, pd.Series]]:
-    frame = pd.read_csv(path, parse_dates=["date"])
-    required = {"date", "strategy", "symbol", "weight"}
-    if not required.issubset(frame.columns):
-        raise ValueError(f"Weight file must contain columns: {sorted(required)}")
-    return {
-        strategy: {
-            pd.Timestamp(date): group.set_index("symbol")["weight"].astype(float)
-            for date, group in strategy_frame.groupby("date")
-        }
-        for strategy, strategy_frame in frame.groupby("strategy")
-    }
 
 
 def main() -> None:
@@ -50,7 +37,7 @@ def main() -> None:
 
     shares = load_research_shares(args.shares_mode, args.shares_history)
     results = pd.read_csv(args.results, index_col=0, parse_dates=True)
-    weights_history = _read_weights(args.weights)
+    weights_history = read_weight_history(args.weights)
     drawdowns = results.apply(compute_drawdown_series)
     hhi = compute_hhi_history(weights_history)
     turnover = pd.DataFrame(

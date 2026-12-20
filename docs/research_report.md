@@ -14,18 +14,22 @@ This study compares equal-weight, market-cap, Markowitz and Black–Litterman po
 
 ## Results
 
-| Strategy | CAGR | Volatility | Sharpe | Max drawdown | Mean HHI |
-|---|---:|---:|---:|---:|---:|
-| Equal-weight | 12.28% | 18.73% | 0.527 | -28.59% | 0.033 |
-| Market-cap | 8.43% | 17.97% | 0.344 | -29.52% | 0.054 |
-| Markowitz | 11.30% | 48.41% | 0.382 | -69.41% | 0.501 |
-| Black–Litterman | 16.22% | 29.63% | 0.524 | -26.96% | 0.175 |
+| Strategy | CAGR | Volatility | Sharpe | Sortino | Max drawdown | VaR 95% | CVaR 95% | Mean HHI |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Equal-weight | 12.28% | 18.73% | 0.527 | 0.998 | -28.59% | -7.07% | -12.54% | 0.033 |
+| Market-cap | 8.43% | 17.97% | 0.344 | 0.604 | -29.52% | -7.66% | -12.13% | 0.054 |
+| Markowitz | 11.30% | 48.41% | 0.382 | 0.693 | -69.41% | -21.71% | -36.28% | 0.501 |
+| Black–Litterman | 16.22% | 29.63% | 0.524 | 1.315 | -26.96% | -13.05% | -14.51% | 0.175 |
 
 Black–Litterman achieved the highest CAGR in this run. Equal-weight had a slightly higher Sharpe and substantially lower volatility and concentration. Markowitz had the largest endpoint drawdown and highest average concentration. Market-cap had the lowest volatility and CAGR. Mean target-weight turnover was 37.83% for Black–Litterman, 39.08% for Markowitz, 7.07% for market-cap and 2.06% for equal-weight.
+
+Sharpe uses annualized arithmetic mean return less the 3.5% annual risk-free rate, divided by annualized sample volatility. Sortino uses the same numerator and annualized root mean squared shortfall from the quarterly target (3.5% divided by four), including zero shortfalls. VaR is the empirical fifth percentile of quarterly returns and CVaR is the mean of observations at or below that percentile. Both are shown as signed returns. With 22 intervals, CVaR depends on very few observations. The metric functions normalize a short final interval when one is present.
 
 Across 22 allocations, 659 of 660 member-rebalance observations were selected. ROS was excluded on January 1, 2021 for lack of pre-rebalance prices. Markowitz reached an HHI of 1.000 in at least one allocation, indicating a single-stock portfolio. Its maximum endpoint drawdown occurred on January 1, 2024 and had not recovered by the study end. The July 1, 2026 share-coverage panel selects 2026-Q1 estimates dated available May 30 under the assumed lag. July 1 is the final backtest exit endpoint.
 
 The Black–Litterman bootstrap Sharpe interval was approximately -0.407 to 1.265. Equal-weight's interval was -0.304 to 1.455. Market-cap and Markowitz intervals were -0.504 to 1.265 and -0.458 to 1.261, respectively. All four include zero. These resampled quarterly results do not establish a persistent advantage.
+
+The [paired comparison](../data/processed/paired_bootstrap.csv) resamples both strategies together in circular blocks of four quarters, using 5,000 draws and a fixed seed. The Black–Litterman minus equal-weight Sharpe difference was -0.003, with a 95% percentile interval of -0.669 to 0.500. The CAGR difference was 3.94 percentage points, with an interval of -11.17 to 25.93 points. The blocks retain some short-range dependence, but the sample is too small to characterize long-run uncertainty reliably.
 
 | Black–Litterman confidence | CAGR | Volatility | Sharpe |
 |---|---:|---:|---:|
@@ -34,6 +38,12 @@ The Black–Litterman bootstrap Sharpe interval was approximately -0.407 to 1.26
 | 70% | 18.81% | 34.93% | 0.546 |
 
 Higher confidence increased both CAGR and volatility over this sample. The sensitivity comparison uses the same historical period and provides no independent holdout.
+
+## Contribution and exclusion check
+
+The [wealth attribution](../data/processed/wealth_attribution.csv) scales each interval's holding return by its starting portfolio value and records trading costs separately. Contributions sum to the change in terminal wealth from one unit invested. Black–Litterman ended at 2.286 units and equal-weight at 1.891. VIC contributed 0.897 units more to Black–Litterman than to equal-weight, exceeding the total gap of 0.395 units. Other holdings and costs offset part of the VIC contribution.
+
+For a hindsight sensitivity check, the three largest positive contributors to the gap (VIC, SSI and CTG) were removed from all historical baskets. All strategies were then recomputed on the reduced universes. Black–Litterman returned 2.73% CAGR with 0.024 Sharpe, compared with 10.75% and 0.474 for equal-weight. This selection uses future outcomes and changes the portfolios and their views. It shows dependence on these names in this sample, and cannot establish out-of-sample performance. The [exclusion summary](../data/processed/exclusion_summary.csv) and [rerun values](../data/processed/exclusion_backtest_results.csv) contain all four strategies. Reproduce with `python -m scripts.analyze_attribution --exclude-top 3` after the main backtest.
 
 ## Data assumptions and limitations
 

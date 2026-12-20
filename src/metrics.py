@@ -137,8 +137,10 @@ def compute_extended_metrics(
     if periods_per_year <= 0:
         raise ValueError("periods_per_year must be positive")
     returns, _ = _metric_returns_and_years(cumulative, periods_per_year)
-    downside = returns[returns < 0]
-    downside_volatility = downside.std(ddof=1) * np.sqrt(periods_per_year) if len(downside) > 1 else np.nan
+    # Annualize the root mean squared shortfall from the per-period target.
+    # Include all periods, including those with no shortfall.
+    shortfall = (returns - risk_free_rate / periods_per_year).clip(upper=0)
+    downside_volatility = np.sqrt((shortfall ** 2).mean() * periods_per_year) if not returns.empty else np.nan
     annual_excess_return = returns.mean() * periods_per_year - risk_free_rate if not returns.empty else np.nan
     sortino = annual_excess_return / downside_volatility if pd.notna(downside_volatility) and downside_volatility > 0 else np.nan
     alpha = 1.0 - confidence
@@ -181,3 +183,42 @@ def bootstrap_sharpe_ci(
         return (np.nan, np.nan)
     low, high = np.percentile(finite, [2.5, 97.5])
     return float(low), float(high)
+
+
+def paired_block_bootstrap(
+    cumulative: pd.DataFrame,
+    strategy: str = "black_litterman",
+    benchmark: str = "equal",
+    n_boot: int = 5000,
+    block_length: int = 4,
+    seed: int = 0,
+    periods_per_year: int = 4,
+    risk_free_rate: float = RISK_FREE_RATE,
+) -> pd.DataFrame:
+    """Estimate paired CAGR and Sharpe differences with circular return blocks.
+
+    The inputs must have equally spaced, complete endpoint returns.
+    """
+    returns = cumulative[[strategy, benchmark]].pct_change(fill_method=None).dropna()
+    n = len(returns)
+    if n < 2 or n_boot < 1 or not 1 <= block_length <= n or periods_per_year < 1:
+        raise ValueError("Invalid sample size, block length or bootstrap settings")
+    if (returns <= -1).any().any():
+        raise ValueError("Returns must exceed -100%")
+    rng = np.random.default_rng(seed)
+    starts = rng.integers(0, n, size=(n_boot, int(np.ceil(n / block_length))))
+    indices = ((starts[..., None] + np.arange(block_length)) % n).reshape(n_boot, -1)[:, :n]
+    observed = returns.to_numpy()
+
+    def differences(sample: np.ndarray) -> np.ndarray:
+        cagr = np.prod(1 + sample, axis=1) ** (periods_per_year / n) - 1
+        volatility = sample.std(axis=1, ddof=1) * np.sqrt(periods_per_year)
+        sharpe = np.divide(sample.mean(axis=1) * periods_per_year - risk_free_rate,
+                           volatility, out=np.full_like(volatility, np.nan), where=volatility > 0)
+        return np.column_stack((cagr[:, 0] - cagr[:, 1], sharpe[:, 0] - sharpe[:, 1]))
+
+    point = differences(observed[None, ...])[0]
+    samples = differences(observed[indices])
+    return pd.DataFrame({"metric": ["CAGR difference", "Sharpe difference"], "estimate": point,
+                         "ci_2.5%": np.nanpercentile(samples, 2.5, axis=0),
+                         "ci_97.5%": np.nanpercentile(samples, 97.5, axis=0)})

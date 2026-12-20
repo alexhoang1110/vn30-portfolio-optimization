@@ -14,7 +14,7 @@ This repository is being rebuilt from its research notebooks into a reproducible
 
 ## Current external action
 
-The old vnstock credential was removed from the current source and notebook files. The user still needs to revoke that credential at its provider because it appeared in the public repository history.
+The exposed Vnstock account key was rotated at the provider on 2026-12-20, invalidating the old key. It remains in historical notebooks in public Git history. No history rewrite has been performed. Configure the replacement key outside the repository wherever it is needed.
 
 ## Current data and tool state
 

@@ -1,0 +1,11 @@
+# Data assumptions and limitations
+
+1. Historical shares are estimates from `vnstock:fhsc:ratio` as `market_cap / pb / book_value_per_share`. The latest available ratio observations versus FHSC `listing()` round to 0.0% difference for VRE, KDC, EIB, CTD, MWG, PNJ, DPM and DGC, including positive treasury balances. This is a same-provider cross-check. The comparison uses 2026-Q3 observations outside the study window. The promoted history uses report-end as an effective-date proxy and a 60-day estimated publication lag where filing dates are missing. Late filings and restatements can still introduce look-ahead bias.
+2. Share changes can appear around the ex-rights date (GDKHQ), and timing is not guaranteed. MBB's 2021-Q3 estimate rises about 35%, consistent with the [July 2021 stock dividend](https://webcdn.mbbank.com.vn/public/media/f90b3db9-8bdd-43f0-a159-953a42807852.pdf#page=49). For NVL, the [9 June 2021 ex-date](https://www.novaland.com.vn/nvl-phat-hanh-co-phieu-thuong-va-chia-co-tuc-bang-co-phieu-voi-tong-ty-le-thuc-hien-du-kien-toi-da-len-den-60) falls in Q2, while the estimate rises 9.68% in Q2 and 36.23% in Q3. These changes do not establish the exact issuance date. The ratio data does not expose a `rights_issue` field here.
+3. ROS has no usable ratio history and its saved prices do not cover its VN30 membership period. CII was removed on 5 August 2019 and is absent from the 2021-Q2 to 2026-Q2 study baskets, so no market-cap/price backfill was applied. Latest ratio-versus-listing differences for MSN, SBT and SHB are about +5.11%, +2.31% and +0.40%, respectively. They need reconciliation before treating the estimates as verified counts.
+
+The promoted file can be regenerated from the saved candidates with `python -m scripts.promote_shares_candidates --assumed-lag-days 60 --overwrite`. Run `python -m scripts.build_shares_history` to inspect coverage. The saved performance tables use the promoted history.
+
+The estimated share history can introduce look-ahead risk for market-cap-dependent strategies. Historical membership and price adjustments need further verification. The short quarterly sample and the confidence sensitivity exercise limit claims about future performance. See [the report](research_report.md).
+
+Keep provider credentials in the provider keyring or environment.
